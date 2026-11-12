@@ -68,4 +68,17 @@ export class NotificationGateway
       timestamp: new Date(),
     });
   }
+
+  sendIchimokuOiScanProgress(data: {
+    symbol: string;
+    status: 'scanning' | 'passed' | 'filtered_out' | 'error';
+    phase: 'ichimoku' | 'four_formula' | 'bearish' | 'complete';
+    fourFormulaSignal?: string;
+    volumeRatio?: number;
+    price?: number;
+    message?: string;
+    timestamp: string;
+  }) {
+    this.server.emit('ichimokuOiScanProgress', { ...data });
+  }
 }

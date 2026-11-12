@@ -1,9 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Observable, Observer } from 'rxjs';
 import { MultiExchangeKlineService } from 'src/exchange/multi-exchange-kline.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
 import { VolumeMarketCapService } from 'src/volume-marketcap/volume-marketcap.service';
 import { IchimokuCombinedService } from 'src/ichimoku-combined/ichimoku-combined.service';
 import { MarketSignalService } from 'src/market-signal/market-signal.service';
+import { NotificationGateway } from 'src/notification/notification.gateway';
 import { SupportedExchange } from 'src/exchange/multi-exchange-kline.service';
 import { ExchangeName } from 'src/exchange/exchange.service';
 import type {
@@ -13,6 +15,7 @@ import type {
   IchimokuOISignal,
   OIClassification,
   ScanDirection,
+  StreamMessage,
 } from './types/ichimoku-oi-screener.types';
 
 const BATCH_SIZE = 5;
@@ -20,37 +23,11 @@ const BATCH_DELAY_MS = 1000;
 const MIN_VOLUME_RATIO = 1.2;
 const MIN_CANDLES = 100;
 
-const INTERVAL_LOOKBACK_DAYS: Record<string, number> = {
-  '1m': 3,
-  '3m': 5,
-  '5m': 10,
-  '15m': 20,
-  '30m': 30,
-  '1h': 60,
-  '2h': 80,
-  '4h': 100,
-  '6h': 120,
-  '8h': 140,
-  '12h': 160,
-  '1d': 200,
-  '3d': 250,
-  '1w': 300,
-};
-
 interface FuturesSymbolEntity {
   symbol: string;
   quoteAsset: string;
   status: string;
   contractType: string;
-}
-
-interface Candle {
-  openTime: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
 }
 
 @Injectable()
@@ -63,13 +40,13 @@ export class IchimokuOiScreenerService {
     private readonly klineService: MultiExchangeKlineService,
     private readonly futuresSymbolsService: FuturesSymbolsService,
     private readonly volumeMarketCapService: VolumeMarketCapService,
+    private readonly notificationGateway: NotificationGateway,
   ) {}
 
-  async scan(
-    params: IchimokuOIScanParams = {},
-  ): Promise<IchimokuOIScanResult> {
+  async scan(params: IchimokuOIScanParams = {}): Promise<IchimokuOIScanResult> {
     const interval = params.interval ?? '1d';
-    const exchange: SupportedExchange = (params.exchange ?? 'binance') as SupportedExchange;
+    const exchange: SupportedExchange = (params.exchange ??
+      'binance') as SupportedExchange;
     const direction: ScanDirection = params.direction ?? 'ALL';
 
     if (exchange !== 'binance') {
@@ -93,9 +70,35 @@ export class IchimokuOiScreenerService {
 
     for (let i = 0; i < ichimokuResult.matches.length; i += BATCH_SIZE) {
       const batch = ichimokuResult.matches.slice(i, i + BATCH_SIZE);
-      const results = await Promise.all(batch.map((signal) => this.enrichWithFourFactors(signal)));
+      for (const signal of batch) {
+        this.notificationGateway.sendIchimokuOiScanProgress({
+          symbol: signal.symbol,
+          status: 'scanning',
+          phase: 'four_formula',
+          message: 'Analyzing 4 formulas...',
+          timestamp: new Date().toISOString(),
+        });
+      }
+      const results = await Promise.all(
+        batch.map((signal) => this.enrichWithFourFactors(signal)),
+      );
       for (const item of results) {
         if (item) enriched.push(item);
+      }
+      for (const signal of batch) {
+        const enrichedSignal = results.find((r) => r?.symbol === signal.symbol);
+        this.notificationGateway.sendIchimokuOiScanProgress({
+          symbol: signal.symbol,
+          status: enrichedSignal ? 'passed' : 'filtered_out',
+          phase: 'four_formula',
+          fourFormulaSignal: enrichedSignal?.fourFormulaSignal,
+          volumeRatio: enrichedSignal?.volumeRatio,
+          price: enrichedSignal?.price,
+          message: enrichedSignal
+            ? `4-factor: ${enrichedSignal.fourFormulaSignal} vol=${enrichedSignal.volumeRatio.toFixed(2)}x`
+            : 'Filtered out (4-formula/volume)',
+          timestamp: new Date().toISOString(),
+        });
       }
       if (i + BATCH_SIZE < ichimokuResult.matches.length) {
         await this.sleep(BATCH_DELAY_MS);
@@ -104,15 +107,27 @@ export class IchimokuOiScreenerService {
 
     const bullish = enriched.filter(
       (s) =>
-        (s.fourFormulaSignal === 'LONG' || s.fourFormulaSignal === 'STRONG_LONG') &&
+        (s.fourFormulaSignal === 'LONG' ||
+          s.fourFormulaSignal === 'STRONG_LONG') &&
         s.volumeRatio >= MIN_VOLUME_RATIO,
     );
 
-    bullish.sort((a, b) => b.volumeRatio - a.volumeRatio || b.fourFormulaScore - a.fourFormulaScore);
+    bullish.sort(
+      (a, b) =>
+        b.volumeRatio - a.volumeRatio ||
+        b.fourFormulaScore - a.fourFormulaScore,
+    );
 
-    let bearish: IchimokuOISignal[] = [];
+let bearish: IchimokuOISignal[] = [];
 
     if (direction === 'SHORT' || direction === 'ALL') {
+      this.notificationGateway.sendIchimokuOiScanProgress({
+        symbol: '*',
+        status: 'scanning',
+        phase: 'bearish',
+        message: 'Starting bearish scan...',
+        timestamp: new Date().toISOString(),
+      });
       bearish = await this.scanBearish(
         params.symbols,
         params.limit ? Number(params.limit) : undefined,
@@ -120,10 +135,23 @@ export class IchimokuOiScreenerService {
         exchange,
         ichimokuResult.matches.map((s) => s.symbol),
       );
-      bearish.sort((a, b) => b.volumeRatio - a.volumeRatio || b.fourFormulaScore - a.fourFormulaScore);
+      bearish.sort(
+        (a, b) =>
+          b.volumeRatio - a.volumeRatio ||
+          b.fourFormulaScore - a.fourFormulaScore,
+      );
     }
 
-    const allMatches = direction === 'LONG' ? bullish : [...bullish, ...bearish];
+    const allMatches =
+      direction === 'LONG' ? bullish : [...bullish, ...bearish];
+
+    this.notificationGateway.sendIchimokuOiScanProgress({
+      symbol: '*',
+      status: 'passed',
+      phase: 'complete',
+      message: `Scan complete: ${allMatches.length} matches found`,
+      timestamp: new Date().toISOString(),
+    });
 
     this.logger.log(
       `Ichimoku OI screener complete: direction=${direction}, ichimoku=${ichimokuResult.matches.length}, analyzed=${enriched.length}, bullish=${bullish.length}, bearish=${bearish.length}, total=${allMatches.length}`,
@@ -141,9 +169,218 @@ export class IchimokuOiScreenerService {
     };
   }
 
+  scanStream(params: IchimokuOIScanParams = {}): Observable<StreamMessage> {
+    return new Observable<StreamMessage>((observer) => {
+      let heartbeat: NodeJS.Timeout;
+
+      const startHeartbeat = () => {
+        heartbeat = setInterval(() => {
+          observer.next({
+            type: 'progress',
+            phase: 'heartbeat',
+            message: 'still scanning...',
+            timestamp: new Date().toISOString(),
+          });
+        }, 15000);
+      };
+
+      const stopHeartbeat = () => {
+        if (heartbeat) clearInterval(heartbeat);
+      };
+
+      void (async () => {
+        try {
+          const interval = params.interval ?? '1d';
+          const exchange: SupportedExchange = (params.exchange ??
+            'binance') as SupportedExchange;
+          const direction: ScanDirection = params.direction ?? 'ALL';
+
+          observer.next({
+            type: 'progress',
+            phase: 'ichimoku',
+            scanned: 0,
+            total: 0,
+            message: 'Running Ichimoku scan...',
+            timestamp: new Date().toISOString(),
+          });
+
+          startHeartbeat();
+
+          const ichimokuResult = await this.ichimokuService.scan({
+            symbols: params.symbols,
+            limit: params.limit ? Number(params.limit) : undefined,
+            interval,
+            exchange,
+          });
+
+          stopHeartbeat();
+
+          observer.next({
+            type: 'progress',
+            phase: 'ichimoku',
+            scanned: ichimokuResult.totalScanned,
+            total: ichimokuResult.totalScanned,
+            message: `Ichimoku scan complete: ${ichimokuResult.matches.length} matches`,
+            timestamp: new Date().toISOString(),
+          });
+
+          const enrichedSignals: IchimokuOISignal[] = [];
+
+          // Stream bullish matches one by one as they are enriched
+          for (let i = 0; i < ichimokuResult.matches.length; i += BATCH_SIZE) {
+            const batch = ichimokuResult.matches.slice(i, i + BATCH_SIZE);
+            const results = await Promise.all(
+              batch.map((signal) => this.enrichWithFourFactors(signal)),
+            );
+            for (const item of results) {
+              if (item) {
+                enrichedSignals.push(item);
+                observer.next({
+                  type: 'match',
+                  data: item,
+                  scanned: i + results.length,
+                  total: ichimokuResult.matches.length,
+                  phase: 'bullish',
+                  timestamp: new Date().toISOString(),
+                });
+              }
+            }
+            if (i + BATCH_SIZE < ichimokuResult.matches.length) {
+              await this.sleep(BATCH_DELAY_MS);
+            }
+          }
+
+          const bullish = enrichedSignals.filter(
+            (s) =>
+              (s.fourFormulaSignal === 'LONG' ||
+                s.fourFormulaSignal === 'STRONG_LONG') &&
+              s.volumeRatio >= MIN_VOLUME_RATIO,
+          );
+          bullish.sort(
+            (a, b) =>
+              b.volumeRatio - a.volumeRatio ||
+              b.fourFormulaScore - a.fourFormulaScore,
+          );
+
+          let bearish: IchimokuOISignal[] = [];
+
+          if (direction === 'SHORT' || direction === 'ALL') {
+            observer.next({
+              type: 'progress',
+              phase: 'bearish',
+              message: 'Starting bearish scan...',
+              timestamp: new Date().toISOString(),
+            });
+
+            const bearishResults = await this.scanBearishStream(
+              params.symbols,
+              params.limit ? Number(params.limit) : undefined,
+              interval,
+              exchange,
+              ichimokuResult.matches.map((s) => s.symbol),
+              observer,
+            );
+            bearish = bearishResults;
+            bearish.sort(
+              (a, b) =>
+                b.volumeRatio - a.volumeRatio ||
+                b.fourFormulaScore - a.fourFormulaScore,
+            );
+          }
+
+          const allMatches =
+            direction === 'LONG' ? bullish : [...bullish, ...bearish];
+
+          observer.next({
+            type: 'complete',
+            scanned: ichimokuResult.totalScanned,
+            total: ichimokuResult.totalScanned,
+            phase: 'complete',
+            message: `Scan complete: ${allMatches.length} matches found`,
+            timestamp: new Date().toISOString(),
+          });
+
+          observer.complete();
+        } catch (error) {
+          stopHeartbeat();
+          const msg = error instanceof Error ? error.message : String(error);
+          observer.next({
+            type: 'error',
+            message: msg,
+            timestamp: new Date().toISOString(),
+          });
+          observer.error(error);
+        }
+      })();
+
+      return () => stopHeartbeat();
+    });
+  }
+
+  private async scanBearishStream(
+    symbols?: string,
+    limit?: number,
+    interval?: string,
+    exchange?: SupportedExchange,
+    excludeSymbols: string[] = [],
+    observer?: Observer<StreamMessage>,
+  ): Promise<IchimokuOISignal[]> {
+    let allSymbols: string[];
+
+    if (symbols) {
+      allSymbols = symbols
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+    } else {
+      allSymbols = await this.getStoredUsdtSymbols();
+    }
+
+    const limitNum = limit ? Number(limit) : 0;
+    const targetSymbols =
+      limitNum > 0 ? allSymbols.slice(0, limitNum) : allSymbols;
+
+    const symbolsToScan = targetSymbols.filter(
+      (s) => !excludeSymbols.includes(s),
+    );
+
+    this.logger.log(
+      `Ichimoku OI bearish scan: scanning ${symbolsToScan.length} symbols for bearish breakdown (interval=${interval}, exchange=${exchange})`,
+    );
+
+    const bearish: IchimokuOISignal[] = [];
+
+    for (let i = 0; i < symbolsToScan.length; i += BATCH_SIZE) {
+      const batch = symbolsToScan.slice(i, i + BATCH_SIZE);
+      const results = await Promise.all(
+        batch.map((sym) =>
+          this.scanBearishSymbol(sym, interval ?? '1d', exchange ?? 'binance'),
+        ),
+      );
+      for (const item of results) {
+        if (item) {
+          bearish.push(item);
+          observer?.next({
+            type: 'match',
+            data: item,
+            scanned: i + results.length,
+            total: symbolsToScan.length,
+            phase: 'bearish',
+            timestamp: new Date().toISOString(),
+          });
+        }
+      }
+      if (i + BATCH_SIZE < symbolsToScan.length) {
+        await this.sleep(BATCH_DELAY_MS);
+      }
+    }
+
+    return bearish;
+  }
+
   private async scanBearish(
-    symbols?: string | undefined,
-    limit?: number | undefined,
+    symbols?: string,
+    limit?: number,
     interval?: string,
     exchange?: SupportedExchange,
     excludeSymbols: string[] = [],
@@ -160,9 +397,12 @@ export class IchimokuOiScreenerService {
     }
 
     const limitNum = limit ? Number(limit) : 0;
-    const targetSymbols = limitNum > 0 ? allSymbols.slice(0, limitNum) : allSymbols;
+    const targetSymbols =
+      limitNum > 0 ? allSymbols.slice(0, limitNum) : allSymbols;
 
-    const symbolsToScan = targetSymbols.filter((s) => !excludeSymbols.includes(s));
+    const symbolsToScan = targetSymbols.filter(
+      (s) => !excludeSymbols.includes(s),
+    );
 
     this.logger.log(
       `Ichimoku OI bearish scan: scanning ${symbolsToScan.length} symbols for bearish breakdown (interval=${interval}, exchange=${exchange})`,
@@ -172,18 +412,54 @@ export class IchimokuOiScreenerService {
 
     for (let i = 0; i < symbolsToScan.length; i += BATCH_SIZE) {
       const batch = symbolsToScan.slice(i, i + BATCH_SIZE);
+      for (const sym of batch) {
+        this.notificationGateway.sendIchimokuOiScanProgress({
+          symbol: sym,
+          status: 'scanning',
+          phase: 'bearish',
+          message: 'Scanning bearish breakdown...',
+          timestamp: new Date().toISOString(),
+        });
+      }
       const results = await Promise.all(
-        batch.map((sym) => this.scanBearishSymbol(sym, interval ?? '1d', exchange ?? 'binance')),
+        batch.map((sym) =>
+          this.scanBearishSymbol(sym, interval ?? '1d', exchange ?? 'binance'),
+        ),
       );
-      for (const item of results) {
-        if (item) bearish.push(item);
+      for (let j = 0; j < results.length; j++) {
+        const item = results[j];
+        if (item) {
+          bearish.push(item);
+          this.notificationGateway.sendIchimokuOiScanProgress({
+            symbol: batch[j],
+            status: 'passed',
+            phase: 'bearish',
+            fourFormulaSignal: item.fourFormulaSignal,
+            volumeRatio: item.volumeRatio,
+            price: item.price,
+            message: `SHORT: ${item.fourFormulaSignal} vol=${item.volumeRatio.toFixed(2)}x`,
+            timestamp: new Date().toISOString(),
+          });
+        } else {
+          this.notificationGateway.sendIchimokuOiScanProgress({
+            symbol: batch[j],
+            status: 'filtered_out',
+            phase: 'bearish',
+            message: 'No bearish breakdown / filtered out',
+            timestamp: new Date().toISOString(),
+          });
+        }
       }
       if (i + BATCH_SIZE < symbolsToScan.length) {
         await this.sleep(BATCH_DELAY_MS);
       }
     }
 
-    bearish.sort((a, b) => b.volumeRatio - a.volumeRatio || b.fourFormulaScore - a.fourFormulaScore);
+    bearish.sort(
+      (a, b) =>
+        b.volumeRatio - a.volumeRatio ||
+        b.fourFormulaScore - a.fourFormulaScore,
+    );
 
     return bearish;
   }
@@ -198,7 +474,14 @@ export class IchimokuOiScreenerService {
       const lookbackDays = 200;
       const startTime = now - lookbackDays * 24 * 60 * 60 * 1000;
 
-      const klines = await this.klineService.getFuturesKlines(symbol, interval, startTime, now, 1000, exchange);
+      const klines = await this.klineService.getFuturesKlines(
+        symbol,
+        interval,
+        startTime,
+        now,
+        1000,
+        exchange,
+      );
 
       if (!klines || klines.length < MIN_CANDLES) {
         return null;
@@ -242,8 +525,15 @@ export class IchimokuOiScreenerService {
         return null;
       }
 
-      const analysis = await this.marketSignalService.analyzeSymbol(symbol, startTime, now, exchange as ExchangeName);
-      const tf1h = analysis.timeframes.find((t) => t.timeframe === '1h') ?? analysis.timeframes[analysis.timeframes.length - 1];
+      const analysis = await this.marketSignalService.analyzeSymbol(
+        symbol,
+        startTime,
+        now,
+        exchange as ExchangeName,
+      );
+      const tf1h =
+        analysis.timeframes.find((t) => t.timeframe === '1h') ??
+        analysis.timeframes[analysis.timeframes.length - 1];
 
       const priceChangePct = tf1h?.priceChange ?? 0;
       const oiChangePct = tf1h?.oiChange ?? 0;
@@ -252,7 +542,10 @@ export class IchimokuOiScreenerService {
       const fourFormulaSignal = this.normalizeSignal(analysis.finalSignal);
       const classification = this.classify(priceChangePct, oiChangePct);
 
-      if (fourFormulaSignal !== 'SHORT' && fourFormulaSignal !== 'STRONG_SHORT') {
+      if (
+        fourFormulaSignal !== 'SHORT' &&
+        fourFormulaSignal !== 'STRONG_SHORT'
+      ) {
         return null;
       }
 
@@ -312,8 +605,15 @@ export class IchimokuOiScreenerService {
     try {
       const endTime = Date.now();
       const startTime = endTime - 24 * 60 * 60 * 1000;
-      const analysis = await this.marketSignalService.analyzeSymbol(signal.symbol, startTime, endTime, 'binance');
-      const tf1h = analysis.timeframes.find((t) => t.timeframe === '1h') ?? analysis.timeframes[analysis.timeframes.length - 1];
+      const analysis = await this.marketSignalService.analyzeSymbol(
+        signal.symbol,
+        startTime,
+        endTime,
+        'binance',
+      );
+      const tf1h =
+        analysis.timeframes.find((t) => t.timeframe === '1h') ??
+        analysis.timeframes[analysis.timeframes.length - 1];
 
       const priceChangePct = tf1h?.priceChange ?? 0;
       const oiChangePct = tf1h?.oiChange ?? 0;
@@ -348,24 +648,37 @@ export class IchimokuOiScreenerService {
         targetPrice1: signal.cloudTop * 1.05,
         targetPrice2: signal.cloudTop * 1.15,
         stopLoss: signal.cloudBottom,
-        targetProfit1Pct: ((signal.cloudTop * 1.05 - signal.price) / signal.price) * 100,
-        targetProfit2Pct: ((signal.cloudTop * 1.15 - signal.price) / signal.price) * 100,
+        targetProfit1Pct:
+          ((signal.cloudTop * 1.05 - signal.price) / signal.price) * 100,
+        targetProfit2Pct:
+          ((signal.cloudTop * 1.15 - signal.price) / signal.price) * 100,
       };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`4-factor enrichment failed for ${signal.symbol}: ${msg}`);
+      this.logger.warn(
+        `4-factor enrichment failed for ${signal.symbol}: ${msg}`,
+      );
       return null;
     }
   }
 
   private normalizeSignal(signal: string): FourFormulaSignal {
-    if (signal === 'STRONG_LONG' || signal === 'LONG' || signal === 'NEUTRAL' || signal === 'SHORT' || signal === 'STRONG_SHORT') {
+    if (
+      signal === 'STRONG_LONG' ||
+      signal === 'LONG' ||
+      signal === 'NEUTRAL' ||
+      signal === 'SHORT' ||
+      signal === 'STRONG_SHORT'
+    ) {
       return signal;
     }
     return 'NEUTRAL';
   }
 
-  private classify(priceChangePct: number, oiChangePct: number): OIClassification {
+  private classify(
+    priceChangePct: number,
+    oiChangePct: number,
+  ): OIClassification {
     const priceUp = priceChangePct > 0;
     const priceDown = priceChangePct < 0;
     const oiUp = oiChangePct > 0;
@@ -383,7 +696,11 @@ export class IchimokuOiScreenerService {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  private computeTenkanKijun(highs: number[], lows: number[], lookback: number): number[] {
+  private computeTenkanKijun(
+    highs: number[],
+    lows: number[],
+    lookback: number,
+  ): number[] {
     const n = highs.length;
     const result: number[] = Array.from({ length: n }, () => NaN);
 
