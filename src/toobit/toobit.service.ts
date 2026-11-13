@@ -92,8 +92,9 @@ export class ToobitService {
           ]);
         }
 
-        const lastTimestamp =
-          Number(data[data.length - 1][0] ?? data[data.length - 1][1]);
+        const lastTimestamp = Number(
+          data[data.length - 1][0] ?? data[data.length - 1][1],
+        );
         currentStartTime = lastTimestamp + 1;
 
         if (data.length < limit) break;
@@ -104,9 +105,7 @@ export class ToobitService {
               `Toobit klines: symbol ${symbol} not available (403)`,
             );
           } else if (error.response?.status === 404) {
-            this.logger.debug(
-              `Toobit klines: no data for ${symbol} (404)`,
-            );
+            this.logger.debug(`Toobit klines: no data for ${symbol} (404)`);
           } else {
             this.logger.warn(
               `Toobit klines fetch failed for ${symbol}: ${error}`,
@@ -125,7 +124,9 @@ export class ToobitService {
     return allKlines;
   }
 
-  async getTickers(): Promise<Array<{ symbol: string; lastPrice: string; volume24h: string }>> {
+  async getTickers(): Promise<
+    Array<{ symbol: string; lastPrice: string; volume24h: string }>
+  > {
     const cacheKey = 'toobit:tickers:futures';
 
     const cached =
@@ -137,11 +138,14 @@ export class ToobitService {
     }
 
     try {
-      const response = await axios.get(`${this.baseUrl}/api/v1/market/tickers`, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0',
+      const response = await axios.get(
+        `${this.baseUrl}/api/v1/market/tickers`,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0',
+          },
         },
-      });
+      );
 
       const result = response.data?.data ?? response.data?.result;
       if (!result) return [];
@@ -190,15 +194,13 @@ export class ToobitService {
         return allData;
       }
 
-      const items = Array.isArray(result) ? result : result.list ?? [];
+      const items = Array.isArray(result) ? result : (result.list ?? []);
       for (const item of items) {
         allData.push({
           symbol,
           sumOpenInterest: item.openInterest ?? item.sumOpenInterest ?? '0',
           sumOpenInterestValue:
-            item.sumOpenInterestValue ??
-            item.openInterestValue ??
-            '0',
+            item.sumOpenInterestValue ?? item.openInterestValue ?? '0',
           timestamp: Number(item.timestamp ?? item.time ?? Date.now()),
         });
       }
@@ -248,7 +250,7 @@ export class ToobitService {
 
       const result = response.data?.data ?? response.data?.result;
       if (result) {
-        const items = Array.isArray(result) ? result : result.list ?? [];
+        const items = Array.isArray(result) ? result : (result.list ?? []);
         for (const item of items) {
           const fundingRate: BinanceFundingRate = {
             symbol,
@@ -336,7 +338,7 @@ export class ToobitService {
       const result = response.data?.data ?? response.data?.result;
       if (!result) return [];
 
-      const items = Array.isArray(result) ? result : result.list ?? [];
+      const items = Array.isArray(result) ? result : (result.list ?? []);
       return items.map((item: Record<string, string>) => ({
         symbol,
         side: item.side?.toUpperCase() === 'BUY' ? 'BUY' : 'SELL',
@@ -357,9 +359,7 @@ export class ToobitService {
             `Toobit liquidation: symbol ${symbol} not available (403)`,
           );
         } else if (error.response?.status === 404) {
-          this.logger.debug(
-            `Toobit liquidation: no data for ${symbol} (404)`,
-          );
+          this.logger.debug(`Toobit liquidation: no data for ${symbol} (404)`);
         } else {
           this.logger.warn(
             `Toobit liquidation fetch failed for ${symbol}: ${error}`,

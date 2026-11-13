@@ -1,6 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 
-import { ExchangeService, type ExchangeName } from 'src/exchange/exchange.service';
+import {
+  ExchangeService,
+  type ExchangeName,
+} from 'src/exchange/exchange.service';
 
 import { LiquidationService } from 'src/liquidation/liquidation.service';
 

@@ -6,7 +6,10 @@ import { Repository } from 'typeorm';
 import { MarketScannerService } from 'src/market-scanner/market-scanner.service';
 import { MarketSignalService } from 'src/market-signal/market-signal.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
-import { ExchangeService, type ExchangeName } from 'src/exchange/exchange.service';
+import {
+  ExchangeService,
+  type ExchangeName,
+} from 'src/exchange/exchange.service';
 import {
   LongShortSignalEntity,
   LongShortDirection,
@@ -57,7 +60,9 @@ export class LongShortSignalService implements OnModuleInit {
    * Manual trigger (exposed via controller) so the frontend / user can
    * force a fresh scan instead of waiting for the cron.
    */
-  async triggerScan(exchange: ExchangeName = 'binance'): Promise<{ count: number; duration: number }> {
+  async triggerScan(
+    exchange: ExchangeName = 'binance',
+  ): Promise<{ count: number; duration: number }> {
     const startTime = Date.now();
     await this.scanAndStoreSignals(exchange);
     const all = await this.signalRepository.find({ where: { exchange } });
@@ -199,7 +204,10 @@ export class LongShortSignalService implements OnModuleInit {
     return entity;
   }
 
-  private async getMovingAverages(symbol: string, exchange: ExchangeName = 'binance') {
+  private async getMovingAverages(
+    symbol: string,
+    exchange: ExchangeName = 'binance',
+  ) {
     const endTime = Date.now();
     const startTime = endTime - 30 * 24 * 60 * 60 * 1000;
 
@@ -273,14 +281,18 @@ export class LongShortSignalService implements OnModuleInit {
     };
   }
 
-  async getLongSignals(exchange: ExchangeName = 'binance'): Promise<LongShortSignalEntity[]> {
+  async getLongSignals(
+    exchange: ExchangeName = 'binance',
+  ): Promise<LongShortSignalEntity[]> {
     return this.signalRepository.find({
       where: { direction: 'LONG', exchange },
       order: { score: 'DESC' },
     });
   }
 
-  async getShortSignals(exchange: ExchangeName = 'binance'): Promise<LongShortSignalEntity[]> {
+  async getShortSignals(
+    exchange: ExchangeName = 'binance',
+  ): Promise<LongShortSignalEntity[]> {
     return this.signalRepository.find({
       where: { direction: 'SHORT', exchange },
       order: { score: 'DESC' },

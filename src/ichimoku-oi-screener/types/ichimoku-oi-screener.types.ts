@@ -58,3 +58,15 @@ export interface IchimokuOIScanParams {
   exchange?: string;
   direction?: ScanDirection;
 }
+
+export type StreamMessageType = 'match' | 'progress' | 'complete' | 'error';
+
+export interface StreamMessage {
+  type: StreamMessageType;
+  data?: IchimokuOISignal;
+  scanned?: number;
+  total?: number;
+  phase?: string;
+  message?: string;
+  timestamp?: string;
+}

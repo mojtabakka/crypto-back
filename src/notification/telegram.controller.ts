@@ -66,7 +66,9 @@ export class TelegramController {
     return this.telegram.getWebhookInfo();
   }
 
-  private async handleMessage(message: NonNullable<TelegramUpdate['message']>): Promise<{ ok: boolean }> {
+  private async handleMessage(
+    message: NonNullable<TelegramUpdate['message']>,
+  ): Promise<{ ok: boolean }> {
     const chatId = String(message.chat.id);
     const text = message.text!.trim();
 
@@ -101,7 +103,11 @@ export class TelegramController {
       );
 
       try {
-        const result = await this.scheduler.sendToTelegram(interval, chatId, exchange);
+        const result = await this.scheduler.sendToTelegram(
+          interval,
+          chatId,
+          exchange,
+        );
         if (!result.sent) {
           await this.telegram.sendMessage(
             chatId,
@@ -159,7 +165,11 @@ export class TelegramController {
       );
 
       try {
-        const result = await this.scheduler.sendToTelegram(interval, chatId, exchange);
+        const result = await this.scheduler.sendToTelegram(
+          interval,
+          chatId,
+          exchange,
+        );
         if (!result.sent) {
           await this.telegram.sendMessage(
             chatId,
@@ -183,7 +193,9 @@ export class TelegramController {
     return { ok: true };
   }
 
-  private getStartKeyboard(): Array<Array<{ text: string; callback_data: string }>> {
+  private getStartKeyboard(): Array<
+    Array<{ text: string; callback_data: string }>
+  > {
     return [
       [
         { text: '🔍 Skān ۴ساعت (Binance)', callback_data: 'scan_4h_binance' },

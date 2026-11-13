@@ -178,9 +178,9 @@ export class IchimokuTkCrossService {
     const n = candles.length;
     if (n < MIN_CANDLES) return null;
 
-      const closes = candles.map((c) => c.close);
-      const highs = candles.map((c) => c.high);
-      const lows = candles.map((c) => c.low);
+    const closes = candles.map((c) => c.close);
+    const highs = candles.map((c) => c.high);
+    const lows = candles.map((c) => c.low);
 
     const last = n - 1;
 

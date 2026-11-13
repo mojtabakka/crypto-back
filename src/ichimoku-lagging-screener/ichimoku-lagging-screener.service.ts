@@ -75,7 +75,8 @@ export class IchimokuLaggingScreenerService {
     const targetSymbols = limitNum > 0 ? symbols.slice(0, limitNum) : symbols;
 
     const interval = params.interval ?? '1d';
-    const exchange: SupportedExchange = (params.exchange ?? 'binance') as SupportedExchange;
+    const exchange: SupportedExchange = (params.exchange ??
+      'binance') as SupportedExchange;
 
     this.logger.log(
       `Ichimoku Lagging Span scanner started for ${targetSymbols.length} symbols (${interval}, exchange=${exchange})`,

@@ -80,15 +80,18 @@ export class MexcService {
     const endSec = Math.floor(endTime / 1000);
 
     try {
-      const response = await axios.get(`${this.baseUrl}/api/v1/contract/kline/${mexcSymbol}`, {
-        params: {
-          interval: mexcInterval,
-          start: startSec,
-          end: endSec,
+      const response = await axios.get(
+        `${this.baseUrl}/api/v1/contract/kline/${mexcSymbol}`,
+        {
+          params: {
+            interval: mexcInterval,
+            start: startSec,
+            end: endSec,
+          },
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          timeout: 15000,
         },
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        timeout: 15000,
-      });
+      );
 
       const data = response.data?.data;
       if (data && Array.isArray(data.time)) {
@@ -123,7 +126,11 @@ export class MexcService {
     }
 
     if (allKlines.length > 0) {
-      await this.redisService.setJson(cacheKey, allKlines, this.KLINES_CACHE_TTL);
+      await this.redisService.setJson(
+        cacheKey,
+        allKlines,
+        this.KLINES_CACHE_TTL,
+      );
     }
     return allKlines;
   }
@@ -134,18 +141,22 @@ export class MexcService {
     endTime: number,
   ): Promise<BinanceOpenInterest[]> {
     const cacheKey = `mexc:oi:${symbol}:${startTime}:${endTime}`;
-    const cached = await this.redisService.getJson<BinanceOpenInterest[]>(cacheKey);
+    const cached =
+      await this.redisService.getJson<BinanceOpenInterest[]>(cacheKey);
     if (cached && cached.length > 0) return cached;
 
     // MEXC has no OI history endpoint; use current holdVol from ticker as a single point.
     const mexcSymbol = this.toMexcSymbol(symbol);
     const result: BinanceOpenInterest[] = [];
     try {
-      const response = await axios.get(`${this.baseUrl}/api/v1/contract/ticker`, {
-        params: { symbol: mexcSymbol },
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        timeout: 10000,
-      });
+      const response = await axios.get(
+        `${this.baseUrl}/api/v1/contract/ticker`,
+        {
+          params: { symbol: mexcSymbol },
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          timeout: 10000,
+        },
+      );
       const data = response.data?.data;
       if (data && data.holdVol !== undefined) {
         result.push({
@@ -156,7 +167,9 @@ export class MexcService {
         });
       }
     } catch (error) {
-      this.logger.warn(`MEXC open interest fetch failed for ${symbol}: ${error}`);
+      this.logger.warn(
+        `MEXC open interest fetch failed for ${symbol}: ${error}`,
+      );
     }
 
     await this.redisService.setJson(cacheKey, result, this.OI_CACHE_TTL);
@@ -172,10 +185,13 @@ export class MexcService {
     const apiData: BinanceFundingRate[] = [];
 
     try {
-      const response = await axios.get(`${this.baseUrl}/api/v1/contract/funding_rate/${mexcSymbol}`, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        timeout: 10000,
-      });
+      const response = await axios.get(
+        `${this.baseUrl}/api/v1/contract/funding_rate/${mexcSymbol}`,
+        {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          timeout: 10000,
+        },
+      );
       const data = response.data?.data;
       if (data && data.fundingRate !== undefined) {
         const rate: BinanceFundingRate = {
@@ -191,14 +207,18 @@ export class MexcService {
         );
       }
     } catch (error) {
-      this.logger.warn(`MEXC funding rate fetch failed for ${symbol}: ${error}`);
+      this.logger.warn(
+        `MEXC funding rate fetch failed for ${symbol}: ${error}`,
+      );
     }
 
     // Supplement with cached history.
     const redisData: BinanceFundingRate[] = [];
     const step = 8 * 60 * 60 * 1000;
     for (let t = startTime; t <= endTime; t += step) {
-      const cached = await this.redisService.getJson<BinanceFundingRate>(`mexc:funding:${symbol}:${t}`);
+      const cached = await this.redisService.getJson<BinanceFundingRate>(
+        `mexc:funding:${symbol}:${t}`,
+      );
       if (cached) redisData.push(cached);
     }
 
@@ -210,11 +230,14 @@ export class MexcService {
 
     // Also try funding rate history endpoint.
     try {
-      const histResp = await axios.get(`${this.baseUrl}/api/v1/contract/funding_rate/history`, {
-        params: { symbol: mexcSymbol, page_num: 1, page_size: 100 },
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        timeout: 10000,
-      });
+      const histResp = await axios.get(
+        `${this.baseUrl}/api/v1/contract/funding_rate/history`,
+        {
+          params: { symbol: mexcSymbol, page_num: 1, page_size: 100 },
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          timeout: 10000,
+        },
+      );
       const list = histResp.data?.data?.resultList ?? [];
       for (const item of list) {
         const fr: BinanceFundingRate = {
@@ -225,10 +248,14 @@ export class MexcService {
         if (!merged.has(fr.fundingTime)) merged.set(fr.fundingTime, fr);
       }
     } catch (error) {
-      this.logger.debug(`MEXC funding history fetch failed for ${symbol}: ${error}`);
+      this.logger.debug(
+        `MEXC funding history fetch failed for ${symbol}: ${error}`,
+      );
     }
 
-    return Array.from(merged.values()).sort((a, b) => a.fundingTime - b.fundingTime);
+    return Array.from(merged.values()).sort(
+      (a, b) => a.fundingTime - b.fundingTime,
+    );
   }
 
   async getLiquidationOrders(

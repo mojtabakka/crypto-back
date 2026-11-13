@@ -58,9 +58,15 @@ export class IchimokuScannerController {
       limit: limit ? Number(limit) : undefined,
       interval,
       exchange,
-      minCloudThicknessPct: minCloudThicknessPct ? Number(minCloudThicknessPct) : undefined,
-      touchTolerancePct: touchTolerancePct ? Number(touchTolerancePct) : undefined,
-      breakoutLookbackBars: breakoutLookbackBars ? Number(breakoutLookbackBars) : undefined,
+      minCloudThicknessPct: minCloudThicknessPct
+        ? Number(minCloudThicknessPct)
+        : undefined,
+      touchTolerancePct: touchTolerancePct
+        ? Number(touchTolerancePct)
+        : undefined,
+      breakoutLookbackBars: breakoutLookbackBars
+        ? Number(breakoutLookbackBars)
+        : undefined,
     });
   }
 

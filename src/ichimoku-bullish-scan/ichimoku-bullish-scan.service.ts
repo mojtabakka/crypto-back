@@ -59,15 +59,26 @@ export class IchimokuBullishScanService {
     private readonly futuresSymbolsService: FuturesSymbolsService,
   ) {}
 
-  async scan(params: IchimokuBullishScanParams = {}): Promise<IchimokuBullishScanResult> {
+  async scan(
+    params: IchimokuBullishScanParams = {},
+  ): Promise<IchimokuBullishScanResult> {
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
-    const lookbackBars = Math.round(this.normalizePositive(params.lookbackBars, DEFAULT_LOOKBACK_BARS, 120));
-    const minVolumeRatio = this.normalizePositive(params.minVolumeRatio, DEFAULT_MIN_VOLUME_RATIO, 10);
+    const lookbackBars = Math.round(
+      this.normalizePositive(params.lookbackBars, DEFAULT_LOOKBACK_BARS, 120),
+    );
+    const minVolumeRatio = this.normalizePositive(
+      params.minVolumeRatio,
+      DEFAULT_MIN_VOLUME_RATIO,
+      10,
+    );
 
     let symbols: string[];
     if (params.symbols) {
-      symbols = params.symbols.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+      symbols = params.symbols
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
     } else {
       symbols = await this.getStoredUsdtSymbols();
     }
@@ -85,7 +96,13 @@ export class IchimokuBullishScanService {
       const batch = symbols.slice(i, i + concurrency);
       const results = await Promise.all(
         batch.map((sym) =>
-          this.evaluateSymbol(sym, interval, exchange, lookbackBars, minVolumeRatio),
+          this.evaluateSymbol(
+            sym,
+            interval,
+            exchange,
+            lookbackBars,
+            minVolumeRatio,
+          ),
         ),
       );
       for (const signal of results) {
@@ -202,7 +219,11 @@ export class IchimokuBullishScanService {
     const cloudGreen = spanA > spanB;
 
     // 5. Volume increased at breakout
-    const avgVolume = this.average(volumes, last - VOLUME_LOOKBACK_BARS, last - 1);
+    const avgVolume = this.average(
+      volumes,
+      last - VOLUME_LOOKBACK_BARS,
+      last - 1,
+    );
     const volumeRatio = avgVolume > 0 ? volumes[last] / avgVolume : 0;
     const volumeIncreased = volumeRatio >= minVolumeRatio;
 
@@ -212,7 +233,9 @@ export class IchimokuBullishScanService {
       ? 0
       : ((price - cloudBottom) / cloudBottom) * 100;
     const pullbackSupported =
-      !cloudBottomZero && price >= cloudBottom && distanceToCloudBottomPct <= DEFAULT_PULLBACK_MAX_PCT;
+      !cloudBottomZero &&
+      price >= cloudBottom &&
+      distanceToCloudBottomPct <= DEFAULT_PULLBACK_MAX_PCT;
 
     // 7. HH/HL structure
     const hhLhStructure = this.checkHHHL(closes, highs, lows, lookbackBars);
@@ -275,13 +298,19 @@ export class IchimokuBullishScanService {
     return secondHigh > firstHigh && secondLow > firstLow;
   }
 
-  private computeTenkanKijun(highs: number[], lows: number[], lookback: number): number[] {
+  private computeTenkanKijun(
+    highs: number[],
+    lows: number[],
+    lookback: number,
+  ): number[] {
     const n = highs.length;
     const result: number[] = Array.from({ length: n }, () => NaN);
 
     for (let i = lookback; i < n; i++) {
       result[i] =
-        (this.highest(highs, i - lookback, i) + this.lowest(lows, i - lookback, i)) / 2;
+        (this.highest(highs, i - lookback, i) +
+          this.lowest(lows, i - lookback, i)) /
+        2;
     }
 
     return result;

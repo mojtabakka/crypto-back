@@ -4,11 +4,7 @@ import { ExchangeName } from 'src/exchange/exchange.service';
 import { MarketSignalService } from 'src/market-signal/market-signal.service';
 
 export type FourFormulaSignal =
-  | 'STRONG_LONG'
-  | 'LONG'
-  | 'NEUTRAL'
-  | 'SHORT'
-  | 'STRONG_SHORT';
+  'STRONG_LONG' | 'LONG' | 'NEUTRAL' | 'SHORT' | 'STRONG_SHORT';
 
 export type OIClassification =
   | 'LONG_BUILDUP'

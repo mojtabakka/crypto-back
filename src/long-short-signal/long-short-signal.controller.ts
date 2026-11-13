@@ -4,7 +4,9 @@ import type { ExchangeName } from 'src/exchange/exchange.service';
 
 @Controller('long-short-signals')
 export class LongShortSignalController {
-  constructor(private readonly longShortSignalService: LongShortSignalService) {}
+  constructor(
+    private readonly longShortSignalService: LongShortSignalService,
+  ) {}
 
   @Get()
   async getLatestSignals(@Query('exchange') exchange?: ExchangeName) {

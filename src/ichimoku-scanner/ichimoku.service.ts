@@ -85,7 +85,10 @@ export class IchimokuScannerService {
   ) {}
 
   async scan(params: IchimokuScanParams = {}): Promise<IchimokuScanResult> {
-    const targetSymbols = await this.resolveTargetSymbols(params.symbols, params.limit);
+    const targetSymbols = await this.resolveTargetSymbols(
+      params.symbols,
+      params.limit,
+    );
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
 
@@ -120,7 +123,10 @@ export class IchimokuScannerService {
   async scanNearCloudBottom(
     params: IchimokuNearCloudBottomScanParams = {},
   ): Promise<IchimokuNearCloudBottomScanResult> {
-    const targetSymbols = await this.resolveTargetSymbols(params.symbols, params.limit);
+    const targetSymbols = await this.resolveTargetSymbols(
+      params.symbols,
+      params.limit,
+    );
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
     const thresholdPct = this.normalizeThreshold(params.thresholdPct);
@@ -135,7 +141,9 @@ export class IchimokuScannerService {
     for (let i = 0; i < targetSymbols.length; i += concurrency) {
       const batch = targetSymbols.slice(i, i + concurrency);
       const results = await Promise.all(
-        batch.map((sym) => this.evaluateNearCloudBottom(sym, interval, exchange, thresholdPct)),
+        batch.map((sym) =>
+          this.evaluateNearCloudBottom(sym, interval, exchange, thresholdPct),
+        ),
       );
       for (const signal of results) {
         if (signal) matches.push(signal);
@@ -144,7 +152,8 @@ export class IchimokuScannerService {
 
     matches.sort(
       (a, b) =>
-        Math.abs(a.distanceToCloudBottomPct) - Math.abs(b.distanceToCloudBottomPct),
+        Math.abs(a.distanceToCloudBottomPct) -
+        Math.abs(b.distanceToCloudBottomPct),
     );
 
     return {
@@ -185,7 +194,10 @@ export class IchimokuScannerService {
       return this.computeNearCloudBottom(symbol, candles, thresholdPct);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Ichimoku near-cloud-bottom evaluation failed for ${symbol}`, msg);
+      this.logger.warn(
+        `Ichimoku near-cloud-bottom evaluation failed for ${symbol}`,
+        msg,
+      );
       return null;
     }
   }
@@ -193,12 +205,29 @@ export class IchimokuScannerService {
   async scanThickCloudPullback(
     params: IchimokuThickCloudPullbackScanParams = {},
   ): Promise<IchimokuThickCloudPullbackScanResult> {
-    const targetSymbols = await this.resolveTargetSymbols(params.symbols, params.limit);
+    const targetSymbols = await this.resolveTargetSymbols(
+      params.symbols,
+      params.limit,
+    );
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
-    const minCloudThicknessPct = this.normalizePositive(params.minCloudThicknessPct, DEFAULT_THICK_CLOUD_MIN_PCT, 30);
-    const touchTolerancePct = this.normalizePositive(params.touchTolerancePct, DEFAULT_TOUCH_TOLERANCE_PCT, 10);
-    const breakoutLookbackBars = Math.round(this.normalizePositive(params.breakoutLookbackBars, DEFAULT_BREAKOUT_LOOKBACK_BARS, 250));
+    const minCloudThicknessPct = this.normalizePositive(
+      params.minCloudThicknessPct,
+      DEFAULT_THICK_CLOUD_MIN_PCT,
+      30,
+    );
+    const touchTolerancePct = this.normalizePositive(
+      params.touchTolerancePct,
+      DEFAULT_TOUCH_TOLERANCE_PCT,
+      10,
+    );
+    const breakoutLookbackBars = Math.round(
+      this.normalizePositive(
+        params.breakoutLookbackBars,
+        DEFAULT_BREAKOUT_LOOKBACK_BARS,
+        250,
+      ),
+    );
 
     this.logger.log(
       `Ichimoku thick-cloud pullback scan started for ${targetSymbols.length} symbols (${interval}, exchange=${exchange}, minThickness=${minCloudThicknessPct}%, tolerance=${touchTolerancePct}%, lookback=${breakoutLookbackBars})`,
@@ -259,7 +288,10 @@ export class IchimokuScannerService {
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Ichimoku thick-cloud pullback evaluation failed for ${symbol}`, msg);
+      this.logger.warn(
+        `Ichimoku thick-cloud pullback evaluation failed for ${symbol}`,
+        msg,
+      );
       return null;
     }
   }
@@ -268,7 +300,16 @@ export class IchimokuScannerService {
     symbol: string,
     interval: string,
     exchange: SupportedExchange,
-  ): Promise<{ openTime: number; open: number; high: number; low: number; close: number }[] | null> {
+  ): Promise<
+    | {
+        openTime: number;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+      }[]
+    | null
+  > {
     const now = Date.now();
     const lookbackDays = INTERVAL_LOOKBACK_DAYS[interval] ?? LOOKBACK_DAYS;
     const startTime = now - lookbackDays * 24 * 60 * 60 * 1000;
@@ -308,7 +349,8 @@ export class IchimokuScannerService {
     const snapshot = this.computeSnapshot(candles);
     if (!snapshot) return null;
 
-    const { price, tenkan, kijun, spanA, spanB, cloudTop, cloudBottom } = snapshot;
+    const { price, tenkan, kijun, spanA, spanB, cloudTop, cloudBottom } =
+      snapshot;
     if (price <= cloudTop) return null;
 
     return {
@@ -346,10 +388,12 @@ export class IchimokuScannerService {
     const snapshot = this.computeSnapshot(candles);
     if (!snapshot) return null;
 
-    const { price, tenkan, kijun, spanA, spanB, cloudTop, cloudBottom } = snapshot;
+    const { price, tenkan, kijun, spanA, spanB, cloudTop, cloudBottom } =
+      snapshot;
     if (cloudBottom === 0) return null;
 
-    const distanceToCloudBottomPct = ((price - cloudBottom) / cloudBottom) * 100;
+    const distanceToCloudBottomPct =
+      ((price - cloudBottom) / cloudBottom) * 100;
     if (Math.abs(distanceToCloudBottomPct) > thresholdPct) return null;
 
     const position =
@@ -420,10 +464,19 @@ export class IchimokuScannerService {
   async scanKumoTwists(
     params: IchimokuKumoTwistScanParams = {},
   ): Promise<IchimokuKumoTwistScanResult> {
-    const targetSymbols = await this.resolveTargetSymbols(params.symbols, params.limit);
+    const targetSymbols = await this.resolveTargetSymbols(
+      params.symbols,
+      params.limit,
+    );
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
-    const lookbackBars = Math.round(this.normalizePositive(params.lookbackBars, DEFAULT_KUMO_TWIST_LOOKBACK_BARS, 120));
+    const lookbackBars = Math.round(
+      this.normalizePositive(
+        params.lookbackBars,
+        DEFAULT_KUMO_TWIST_LOOKBACK_BARS,
+        120,
+      ),
+    );
 
     this.logger.log(
       `Ichimoku kumo twist scan started for ${targetSymbols.length} symbols (${interval}, exchange=${exchange}, lookback=${lookbackBars})`,
@@ -435,14 +488,19 @@ export class IchimokuScannerService {
     for (let i = 0; i < targetSymbols.length; i += concurrency) {
       const batch = targetSymbols.slice(i, i + concurrency);
       const results = await Promise.all(
-        batch.map((sym) => this.evaluateKumoTwist(sym, interval, exchange, lookbackBars)),
+        batch.map((sym) =>
+          this.evaluateKumoTwist(sym, interval, exchange, lookbackBars),
+        ),
       );
       for (const signal of results) {
         if (signal) matches.push(signal);
       }
     }
 
-    matches.sort((a, b) => Math.abs(a.twistBarsFromCurrent) - Math.abs(b.twistBarsFromCurrent));
+    matches.sort(
+      (a, b) =>
+        Math.abs(a.twistBarsFromCurrent) - Math.abs(b.twistBarsFromCurrent),
+    );
 
     return {
       timestamp: new Date().toISOString(),
@@ -466,7 +524,10 @@ export class IchimokuScannerService {
       return this.computeKumoTwist(symbol, candles, lookbackBars);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Ichimoku kumo twist evaluation failed for ${symbol}`, msg);
+      this.logger.warn(
+        `Ichimoku kumo twist evaluation failed for ${symbol}`,
+        msg,
+      );
       return null;
     }
   }
@@ -506,7 +567,8 @@ export class IchimokuScannerService {
       const mid = (cur.cloudTop + cur.cloudBottom) / 2;
       if (mid === 0) continue;
       const thicknessPct = ((cur.cloudTop - cur.cloudBottom) / mid) * 100;
-      const location: 'ABOVE_PRICE' | 'BELOW_PRICE' = mid >= currentPrice ? 'ABOVE_PRICE' : 'BELOW_PRICE';
+      const location: 'ABOVE_PRICE' | 'BELOW_PRICE' =
+        mid >= currentPrice ? 'ABOVE_PRICE' : 'BELOW_PRICE';
 
       // "Vase/goldoon": require cloud to open up around the twist (not a flat ribbon).
       const windowStart = Math.max(0, i - 12);
@@ -522,7 +584,13 @@ export class IchimokuScannerService {
       }
       if (maxThicknessNearPct < 0.6) continue; // too flat to read as a "vase" shape
 
-      twists.push({ index: i, mid, thicknessPct, maxThicknessNearPct, location });
+      twists.push({
+        index: i,
+        mid,
+        thicknessPct,
+        maxThicknessNearPct,
+        location,
+      });
     }
 
     if (twists.length === 0) return null;
@@ -536,7 +604,8 @@ export class IchimokuScannerService {
     });
     const twist = twists[0];
 
-    const { tenkan, kijun, spanA, spanB, cloudTop, cloudBottom, price } = snapshot;
+    const { tenkan, kijun, spanA, spanB, cloudTop, cloudBottom, price } =
+      snapshot;
     return {
       symbol,
       price,
@@ -565,13 +634,15 @@ export class IchimokuScannerService {
     const snapshot = this.computeSnapshot(candles);
     if (!snapshot) return null;
 
-    const { price, tenkan, kijun, spanA, spanB, cloudTop, cloudBottom } = snapshot;
+    const { price, tenkan, kijun, spanA, spanB, cloudTop, cloudBottom } =
+      snapshot;
     if (cloudBottom === 0) return null;
 
     const cloudThicknessPct = ((cloudTop - cloudBottom) / cloudBottom) * 100;
     if (cloudThicknessPct < minCloudThicknessPct) return null;
 
-    const distanceToCloudBottomPct = ((price - cloudBottom) / cloudBottom) * 100;
+    const distanceToCloudBottomPct =
+      ((price - cloudBottom) / cloudBottom) * 100;
     const lastCandle = candles[candles.length - 1];
     const touchBandTop = cloudBottom * (1 + touchTolerancePct / 100);
 
@@ -579,8 +650,10 @@ export class IchimokuScannerService {
     const clearlyAboveTouch = lastCandle.low > touchBandTop;
     if (closedDeepInsideCloud || clearlyAboveTouch) return null;
 
-    const wickTouchedBottom = lastCandle.low <= touchBandTop && lastCandle.close >= cloudBottom;
-    const insideNearBottom = lastCandle.close >= cloudBottom && lastCandle.close <= touchBandTop;
+    const wickTouchedBottom =
+      lastCandle.low <= touchBandTop && lastCandle.close >= cloudBottom;
+    const insideNearBottom =
+      lastCandle.close >= cloudBottom && lastCandle.close <= touchBandTop;
     if (!wickTouchedBottom && !insideNearBottom) return null;
 
     const pullbackTouchType = insideNearBottom
@@ -590,7 +663,11 @@ export class IchimokuScannerService {
       : 'CLOSE_ABOVE_BOTTOM';
 
     const cloudSeries = this.computeCloudSeries(candles);
-    const breakout = this.findBullishBreakoutBeforePullback(candles, cloudSeries, breakoutLookbackBars);
+    const breakout = this.findBullishBreakoutBeforePullback(
+      candles,
+      cloudSeries,
+      breakoutLookbackBars,
+    );
     if (!breakout) return null;
 
     return {
@@ -663,7 +740,9 @@ export class IchimokuScannerService {
       const prevCloud = cloudSeries[i - 1];
 
       const crossedUp =
-        prevCloud != null && prevClose <= prevCloud.cloudTop && close > cloud.cloudTop;
+        prevCloud != null &&
+        prevClose <= prevCloud.cloudTop &&
+        close > cloud.cloudTop;
       const closedAbove = close > cloud.cloudTop;
 
       if (crossedUp) {
@@ -678,7 +757,12 @@ export class IchimokuScannerService {
 
       // If it fell meaningfully back into/below cloud after breakout and never re-established,
       // we still keep the most recent valid breakout as long as it spent time above cloud.
-      if (breakout && prevCloud != null && close < cloud.cloudBottom && !wasAboveCloud) {
+      if (
+        breakout &&
+        prevCloud != null &&
+        close < cloud.cloudBottom &&
+        !wasAboveCloud
+      ) {
         breakout = null;
       }
     }
@@ -687,7 +771,11 @@ export class IchimokuScannerService {
     return breakout;
   }
 
-  private normalizePositive(value: number | string | undefined, fallback: number, max: number): number {
+  private normalizePositive(
+    value: number | string | undefined,
+    fallback: number,
+    max: number,
+  ): number {
     const parsed = Number(value);
     if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
     return Math.min(parsed, max);
@@ -695,7 +783,8 @@ export class IchimokuScannerService {
 
   private normalizeThreshold(value: number | string | undefined): number {
     const parsed = Number(value);
-    if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_NEAR_CLOUD_THRESHOLD_PCT;
+    if (!Number.isFinite(parsed) || parsed <= 0)
+      return DEFAULT_NEAR_CLOUD_THRESHOLD_PCT;
     return Math.min(parsed, 20);
   }
 

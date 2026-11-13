@@ -43,7 +43,14 @@ export class FourFormulaScannerService {
         .filter(Boolean);
     } else {
       const stored = await this.futuresSymbolsService.getStoredSymbols();
-      symbols = (stored.symbols as Array<{ symbol: string; quoteAsset: string; status: string; contractType: string }>)
+      symbols = (
+        stored.symbols as Array<{
+          symbol: string;
+          quoteAsset: string;
+          status: string;
+          contractType: string;
+        }>
+      )
         .filter(
           (s) =>
             s.quoteAsset === 'USDT' &&
@@ -67,7 +74,9 @@ export class FourFormulaScannerService {
     for (let i = 0; i < symbols.length; i += BATCH_SIZE) {
       const batch = symbols.slice(i, i + BATCH_SIZE);
       const results = await Promise.all(
-        batch.map((sym) => this.evaluateSymbol(sym, startTime, endTime, exchange)),
+        batch.map((sym) =>
+          this.evaluateSymbol(sym, startTime, endTime, exchange),
+        ),
       );
       for (const signal of results) {
         if (signal) {
@@ -77,7 +86,10 @@ export class FourFormulaScannerService {
               matches.push(signal);
             } else if (direction === 'LONG' && signal.signal.includes('LONG')) {
               matches.push(signal);
-            } else if (direction === 'SHORT' && signal.signal.includes('SHORT')) {
+            } else if (
+              direction === 'SHORT' &&
+              signal.signal.includes('SHORT')
+            ) {
               matches.push(signal);
             }
           }
@@ -133,7 +145,9 @@ export class FourFormulaScannerService {
       };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      this.logger.debug(`Four-formula evaluation skipped for ${symbol}: ${msg}`);
+      this.logger.debug(
+        `Four-formula evaluation skipped for ${symbol}: ${msg}`,
+      );
       return null;
     }
   }

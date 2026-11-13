@@ -94,6 +94,7 @@ export class IchimokuOiScreenerService {
           fourFormulaSignal: enrichedSignal?.fourFormulaSignal,
           volumeRatio: enrichedSignal?.volumeRatio,
           price: enrichedSignal?.price,
+          data: enrichedSignal,
           message: enrichedSignal
             ? `4-factor: ${enrichedSignal.fourFormulaSignal} vol=${enrichedSignal.volumeRatio.toFixed(2)}x`
             : 'Filtered out (4-formula/volume)',
@@ -230,17 +231,47 @@ let bearish: IchimokuOISignal[] = [];
           for (let i = 0; i < ichimokuResult.matches.length; i += BATCH_SIZE) {
             const batch = ichimokuResult.matches.slice(i, i + BATCH_SIZE);
             const results = await Promise.all(
-              batch.map((signal) => this.enrichWithFourFactors(signal)),
+              batch.map(async (signal) => {
+                this.notificationGateway.sendIchimokuOiScanProgress({
+                  symbol: signal.symbol,
+                  status: 'scanning',
+                  phase: 'four_formula',
+                  message: `Analyzing ${signal.symbol}...`,
+                  timestamp: new Date().toISOString(),
+                });
+                return this.enrichWithFourFactors(signal);
+              }),
             );
-            for (const item of results) {
+            for (let j = 0; j < results.length; j++) {
+              const item = results[j];
+              const sym = batch[j].symbol;
               if (item) {
                 enrichedSignals.push(item);
+                this.notificationGateway.sendIchimokuOiScanProgress({
+                  symbol: item.symbol,
+                  status: 'passed',
+                  phase: 'four_formula',
+                  fourFormulaSignal: item.fourFormulaSignal,
+                  volumeRatio: item.volumeRatio,
+                  price: item.price,
+                  data: item,
+                  message: `${item.symbol} passed all filters`,
+                  timestamp: new Date().toISOString(),
+                });
                 observer.next({
                   type: 'match',
                   data: item,
                   scanned: i + results.length,
                   total: ichimokuResult.matches.length,
                   phase: 'bullish',
+                  timestamp: new Date().toISOString(),
+                });
+              } else {
+                this.notificationGateway.sendIchimokuOiScanProgress({
+                  symbol: sym,
+                  status: 'filtered_out',
+                  phase: 'four_formula',
+                  message: `${sym} filtered out (4-factor or volume filter)`,
                   timestamp: new Date().toISOString(),
                 });
               }
@@ -353,19 +384,46 @@ let bearish: IchimokuOISignal[] = [];
     for (let i = 0; i < symbolsToScan.length; i += BATCH_SIZE) {
       const batch = symbolsToScan.slice(i, i + BATCH_SIZE);
       const results = await Promise.all(
-        batch.map((sym) =>
-          this.scanBearishSymbol(sym, interval ?? '1d', exchange ?? 'binance'),
-        ),
+        batch.map(async (sym) => {
+          this.notificationGateway.sendIchimokuOiScanProgress({
+            symbol: sym,
+            status: 'scanning',
+            phase: 'bearish',
+            message: `Scanning bearish breakdown for ${sym}...`,
+            timestamp: new Date().toISOString(),
+          });
+          return this.scanBearishSymbol(sym, interval ?? '1d', exchange ?? 'binance');
+        }),
       );
-      for (const item of results) {
+      for (let j = 0; j < results.length; j++) {
+        const item = results[j];
         if (item) {
           bearish.push(item);
+          this.notificationGateway.sendIchimokuOiScanProgress({
+            symbol: batch[j],
+            status: 'passed',
+            phase: 'bearish',
+            fourFormulaSignal: item.fourFormulaSignal,
+            volumeRatio: item.volumeRatio,
+            price: item.price,
+            data: item,
+            message: `SHORT: ${item.fourFormulaSignal} vol=${item.volumeRatio.toFixed(2)}x`,
+            timestamp: new Date().toISOString(),
+          });
           observer?.next({
             type: 'match',
             data: item,
             scanned: i + results.length,
             total: symbolsToScan.length,
             phase: 'bearish',
+            timestamp: new Date().toISOString(),
+          });
+        } else {
+          this.notificationGateway.sendIchimokuOiScanProgress({
+            symbol: batch[j],
+            status: 'filtered_out',
+            phase: 'bearish',
+            message: 'No bearish breakdown / filtered out',
             timestamp: new Date().toISOString(),
           });
         }
@@ -437,6 +495,7 @@ let bearish: IchimokuOISignal[] = [];
             fourFormulaSignal: item.fourFormulaSignal,
             volumeRatio: item.volumeRatio,
             price: item.price,
+            data: item,
             message: `SHORT: ${item.fourFormulaSignal} vol=${item.volumeRatio.toFixed(2)}x`,
             timestamp: new Date().toISOString(),
           });

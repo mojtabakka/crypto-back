@@ -44,4 +44,5 @@ export type OIClassification =
   | 'SHORT_BUILDUP'
   | 'NEUTRAL';
 
-export type FourFormulaSignal = 'LONG' | 'SHORT' | 'NEUTRAL' | 'STRONG_LONG' | 'STRONG_SHORT';
+export type FourFormulaSignal =
+  'LONG' | 'SHORT' | 'NEUTRAL' | 'STRONG_LONG' | 'STRONG_SHORT';

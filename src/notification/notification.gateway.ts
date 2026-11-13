@@ -76,6 +76,7 @@ export class NotificationGateway
     fourFormulaSignal?: string;
     volumeRatio?: number;
     price?: number;
+    data?: any;
     message?: string;
     timestamp: string;
   }) {
