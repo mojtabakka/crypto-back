@@ -1,13 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { MultiExchangeKlineService } from 'src/exchange/multi-exchange-kline.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
+import { IchimokuLaggingSpanGateway, ScanProgress } from './ichimoku-lagging-span.gateway';
 import type {
   IchimokuLaggingSpanScanParams,
   IchimokuLaggingSpanScanResult,
   IchimokuLaggingSpanSignal,
 } from './types/ichimoku-lagging-span.types';
 
-type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit';
+type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit' | 'okx';
 
 const LOOKBACK_DAYS = 200;
 const MIN_CANDLES = 100;
@@ -39,11 +40,27 @@ interface FuturesSymbol {
 @Injectable()
 export class IchimokuLaggingSpanService {
   private readonly logger = new Logger(IchimokuLaggingSpanService.name);
+  private readonly cancelledScans = new Set<string>();
 
   constructor(
     private readonly klineService: MultiExchangeKlineService,
     private readonly futuresSymbolsService: FuturesSymbolsService,
+    private readonly gateway: IchimokuLaggingSpanGateway,
   ) {}
+
+  cancel(scanId: string): { cancelled: boolean; scanId: string } {
+    this.cancelledScans.add(scanId);
+    setTimeout(() => this.cancelledScans.delete(scanId), 60000);
+    return { cancelled: true, scanId };
+  }
+
+  private generateScanId(): string {
+    return `scan_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  }
+
+  private emitProgress(scanId: string, progress: Omit<ScanProgress, 'scanId'>): void {
+    this.gateway.broadcastProgress(scanId, { ...progress, scanId });
+  }
 
   async scan(
     params: IchimokuLaggingSpanScanParams = {},
@@ -56,7 +73,7 @@ export class IchimokuLaggingSpanService {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
     } else {
-      symbols = await this.getStoredUsdtSymbols();
+      symbols = await this.getStoredUsdtSymbols(params.exchange);
     }
 
     const limit = params.limit ? Number(params.limit) : 0;
@@ -64,25 +81,114 @@ export class IchimokuLaggingSpanService {
 
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
+    const scanId = (params as any).scanId ?? this.generateScanId();
 
     this.logger.log(
       `Ichimoku lagging-span scan started for ${targetSymbols.length} symbols (${interval}, exchange=${exchange})`,
     );
 
+    this.emitProgress(scanId, {
+      type: 'progress',
+      processed: 0,
+      total: targetSymbols.length,
+      matches: 0,
+      filtered: 0,
+      rate: 0,
+      elapsed: 0,
+      eta: 0,
+      message: `Ichimoku lagging-span scan started for ${targetSymbols.length} symbols (${interval}, exchange=${exchange})`,
+    });
+
     const concurrency = 5;
     const matches: IchimokuLaggingSpanSignal[] = [];
+    const startTime = Date.now();
+    let processed = 0;
+    let filtered = 0;
 
     for (let i = 0; i < targetSymbols.length; i += concurrency) {
+      if (this.cancelledScans.has(scanId)) {
+        this.logger.log(`Scan ${scanId} cancelled by request`);
+        break;
+      }
       const batch = targetSymbols.slice(i, i + concurrency);
       const results = await Promise.all(
-        batch.map((sym) => this.evaluateSymbol(sym, interval, exchange)),
+        batch.map((sym) => {
+          this.logger.log(`[${exchange}] scanning ${sym}`);
+          return this.evaluateSymbol(sym, interval, exchange);
+        }),
       );
-      for (const signal of results) {
-        if (signal) matches.push(signal);
+      if (this.cancelledScans.has(scanId)) {
+        this.logger.log(`Scan ${scanId} cancelled by request after batch`);
+        break;
       }
+      results.forEach((signal, idx) => {
+        const sym = batch[idx];
+        if (signal) {
+          matches.push(signal);
+          this.emitProgress(scanId, {
+            type: 'debug',
+            processed,
+            total: targetSymbols.length,
+            matches: matches.length,
+            filtered,
+            rate: 0,
+            elapsed: 0,
+            eta: 0,
+            message: `[${exchange}] [${signal.symbol}] ✅ ACCEPTED`,
+            details: { symbol: signal.symbol, reason: 'match_found', signal },
+          });
+        } else {
+          filtered++;
+          this.emitProgress(scanId, {
+            type: 'debug',
+            processed,
+            total: targetSymbols.length,
+            matches: matches.length,
+            filtered,
+            rate: 0,
+            elapsed: 0,
+            eta: 0,
+            message: `[${exchange}] [${sym}] ✗ filtered out`,
+            details: { symbol: sym, reason: 'filtered_out' },
+          });
+        }
+      });
+      processed += batch.length;
+      const elapsed = (Date.now() - startTime) / 1000;
+      const rate = processed / (elapsed || 1);
+      const eta = rate > 0 ? (targetSymbols.length - processed) / rate : 0;
+      this.emitProgress(scanId, {
+        type: 'progress',
+        processed,
+        total: targetSymbols.length,
+        matches: matches.length,
+        filtered,
+        rate,
+        elapsed,
+        eta,
+        message: `Progress: ${processed}/${targetSymbols.length} | Matches: ${matches.length} | Filtered: ${filtered}`,
+      });
     }
 
     matches.sort((a, b) => a.barsAgo - b.barsAgo);
+
+    const wasCancelled = this.cancelledScans.has(scanId);
+    this.cancelledScans.delete(scanId);
+
+    this.emitProgress(scanId, {
+      type: 'complete',
+      processed: wasCancelled ? processed : targetSymbols.length,
+      total: targetSymbols.length,
+      matches: matches.length,
+      filtered,
+      rate: targetSymbols.length / ((Date.now() - startTime) / 1000 || 1),
+      elapsed: (Date.now() - startTime) / 1000,
+      eta: 0,
+      message: wasCancelled
+        ? `Scan cancelled after ${processed}/${targetSymbols.length} symbols | Matches: ${matches.length}`
+        : `Scan complete! ${targetSymbols.length} symbols | Matches: ${matches.length}`,
+      details: wasCancelled ? { reason: 'cancelled' } : undefined,
+    });
 
     return {
       timestamp: new Date().toISOString(),
@@ -204,18 +310,7 @@ export class IchimokuLaggingSpanService {
     };
   }
 
-  async getStoredUsdtSymbols(): Promise<string[]> {
-    const stored = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols: string[] = [];
-    for (const s of stored.symbols as FuturesSymbol[]) {
-      if (
-        s.quoteAsset === 'USDT' &&
-        s.status === 'TRADING' &&
-        s.contractType === 'PERPETUAL'
-      ) {
-        symbols.push(s.symbol);
-      }
-    }
-    return symbols;
+  async getStoredUsdtSymbols(exchange?: string): Promise<string[]> {
+    return this.klineService.getUsdtSymbols(exchange);
   }
 }

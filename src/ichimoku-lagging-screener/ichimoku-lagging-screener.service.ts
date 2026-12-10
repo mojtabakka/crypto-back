@@ -24,6 +24,13 @@ const INTERVAL_LOOKBACK_DAYS: Record<string, number> = {
   '3m': 5,
   '5m': 10,
   '15m': 20,
+  '30m': 30,
+  '1h': 60,
+  '2h': 80,
+  '4h': 100,
+  '6h': 120,
+  '8h': 140,
+  '12h': 160,
   '1d': 200,
   '3d': 250,
   '1w': 300,
@@ -68,7 +75,7 @@ export class IchimokuLaggingScreenerService {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
     } else {
-      symbols = await this.getStoredUsdtSymbols();
+      symbols = await this.getStoredUsdtSymbols(params.exchange);
     }
 
     const limitNum = params.limit ? Number(params.limit) : 0;
@@ -257,18 +264,7 @@ export class IchimokuLaggingScreenerService {
     return min;
   }
 
-  private async getStoredUsdtSymbols(): Promise<string[]> {
-    const stored = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols: string[] = [];
-    for (const s of stored.symbols as FuturesSymbolEntity[]) {
-      if (
-        s.quoteAsset === 'USDT' &&
-        s.status === 'TRADING' &&
-        s.contractType === 'PERPETUAL'
-      ) {
-        symbols.push(s.symbol);
-      }
-    }
-    return symbols;
+  private async getStoredUsdtSymbols(exchange?: string): Promise<string[]> {
+    return this.klineService.getUsdtSymbols(exchange);
   }
 }

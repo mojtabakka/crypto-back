@@ -3,10 +3,11 @@ import { MultiExchangeKlineModule } from 'src/exchange/multi-exchange-kline.modu
 import { FuturesSymbolsModule } from 'src/futures-symbols/futures-symbols.module';
 import { IchimokuScannerService } from './ichimoku.service';
 import { IchimokuScannerController } from './ichimoku.controller';
+import { IchimokuScannerGateway } from './ichimoku-scanner.gateway';
 
 @Module({
   imports: [MultiExchangeKlineModule, FuturesSymbolsModule],
-  providers: [IchimokuScannerService],
+  providers: [IchimokuScannerService, IchimokuScannerGateway],
   controllers: [IchimokuScannerController],
   exports: [IchimokuScannerService],
 })

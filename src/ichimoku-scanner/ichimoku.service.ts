@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { MultiExchangeKlineService } from 'src/exchange/multi-exchange-kline.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
+import {
+  IchimokuScannerGateway,
+  ScanProgress,
+} from './ichimoku-scanner.gateway';
 import type {
   IchimokuKumoTwistScanParams,
   IchimokuKumoTwistScanResult,
@@ -16,7 +20,7 @@ import type {
   IchimokuThickCloudPullbackSignal,
 } from './types/ichimoku.types';
 
-type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit';
+type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit' | 'okx';
 
 const LOOKBACK_DAYS = 200;
 const MIN_CANDLES = 80;
@@ -78,38 +82,147 @@ interface CloudPoint {
 @Injectable()
 export class IchimokuScannerService {
   private readonly logger = new Logger(IchimokuScannerService.name);
+  private readonly cancelledScans = new Set<string>();
 
   constructor(
     private readonly klineService: MultiExchangeKlineService,
     private readonly futuresSymbolsService: FuturesSymbolsService,
+    private readonly gateway: IchimokuScannerGateway,
   ) {}
+
+  cancel(scanId: string): { cancelled: boolean; scanId: string } {
+    this.cancelledScans.add(scanId);
+    setTimeout(() => this.cancelledScans.delete(scanId), 60000);
+    return { cancelled: true, scanId };
+  }
+
+  private generateScanId(): string {
+    return `scan_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  }
+
+  private emitProgress(
+    scanId: string,
+    progress: Omit<ScanProgress, 'scanId'>,
+  ): void {
+    this.gateway.broadcastProgress(scanId, { ...progress, scanId });
+  }
 
   async scan(params: IchimokuScanParams = {}): Promise<IchimokuScanResult> {
     const targetSymbols = await this.resolveTargetSymbols(
       params.symbols,
       params.limit,
+      params.exchange,
     );
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
+    const scanId = params.scanId ?? this.generateScanId();
 
     this.logger.log(
       `Ichimoku scan (price above cloud) started for ${targetSymbols.length} symbols (${interval}, exchange=${exchange})`,
     );
 
+    this.emitProgress(scanId, {
+      type: 'progress',
+      processed: 0,
+      total: targetSymbols.length,
+      matches: 0,
+      filtered: 0,
+      rate: 0,
+      elapsed: 0,
+      eta: 0,
+      message: `Ichimoku scan started for ${targetSymbols.length} symbols (${interval}, exchange=${exchange})`,
+    });
+
     const concurrency = 5;
     const matches: IchimokuSignal[] = [];
+    const startTime = Date.now();
+    let processed = 0;
+    let filtered = 0;
 
     for (let i = 0; i < targetSymbols.length; i += concurrency) {
+      if (this.cancelledScans.has(scanId)) {
+        this.logger.log(`Scan ${scanId} cancelled by request`);
+        break;
+      }
       const batch = targetSymbols.slice(i, i + concurrency);
       const results = await Promise.all(
-        batch.map((sym) => this.evaluateSymbol(sym, interval, exchange)),
+        batch.map((sym) => {
+          this.logger.log(`[${exchange}] scanning ${sym}`);
+          return this.evaluateSymbol(sym, interval, exchange);
+        }),
       );
-      for (const signal of results) {
-        if (signal) matches.push(signal);
+      if (this.cancelledScans.has(scanId)) {
+        this.logger.log(`Scan ${scanId} cancelled by request after batch`);
+        break;
       }
+      results.forEach((signal, idx) => {
+        const sym = batch[idx];
+        if (signal) {
+          matches.push(signal);
+          this.emitProgress(scanId, {
+            type: 'debug',
+            processed,
+            total: targetSymbols.length,
+            matches: matches.length,
+            filtered,
+            rate: 0,
+            elapsed: 0,
+            eta: 0,
+            message: `[${exchange}] [${signal.symbol}] ✅ ACCEPTED`,
+            details: { symbol: signal.symbol, reason: 'match_found', signal },
+          });
+        } else {
+          filtered++;
+          this.emitProgress(scanId, {
+            type: 'debug',
+            processed,
+            total: targetSymbols.length,
+            matches: matches.length,
+            filtered,
+            rate: 0,
+            elapsed: 0,
+            eta: 0,
+            message: `[${exchange}] [${sym}] ✗ filtered out`,
+            details: { symbol: sym, reason: 'filtered_out' },
+          });
+        }
+      });
+      processed += batch.length;
+      const elapsed = (Date.now() - startTime) / 1000;
+      const rate = processed / (elapsed || 1);
+      const eta = rate > 0 ? (targetSymbols.length - processed) / rate : 0;
+      this.emitProgress(scanId, {
+        type: 'progress',
+        processed,
+        total: targetSymbols.length,
+        matches: matches.length,
+        filtered,
+        rate,
+        elapsed,
+        eta,
+        message: `Progress: ${processed}/${targetSymbols.length} | Matches: ${matches.length} | Filtered: ${filtered}`,
+      });
     }
 
     matches.sort((a, b) => b.price - a.price);
+
+    const wasCancelled = this.cancelledScans.has(scanId);
+    this.cancelledScans.delete(scanId);
+
+    this.emitProgress(scanId, {
+      type: 'complete',
+      processed: wasCancelled ? processed : targetSymbols.length,
+      total: targetSymbols.length,
+      matches: matches.length,
+      filtered,
+      rate: targetSymbols.length / ((Date.now() - startTime) / 1000 || 1),
+      elapsed: (Date.now() - startTime) / 1000,
+      eta: 0,
+      message: wasCancelled
+        ? `Scan cancelled after ${processed}/${targetSymbols.length} symbols | Matches: ${matches.length}`
+        : `Scan complete! ${targetSymbols.length} symbols | Matches: ${matches.length}`,
+      details: wasCancelled ? { reason: 'cancelled' } : undefined,
+    });
 
     return {
       timestamp: new Date().toISOString(),
@@ -126,6 +239,7 @@ export class IchimokuScannerService {
     const targetSymbols = await this.resolveTargetSymbols(
       params.symbols,
       params.limit,
+      params.exchange,
     );
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
@@ -208,6 +322,7 @@ export class IchimokuScannerService {
     const targetSymbols = await this.resolveTargetSymbols(
       params.symbols,
       params.limit,
+      params.exchange,
     );
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
@@ -228,34 +343,127 @@ export class IchimokuScannerService {
         250,
       ),
     );
+    const scanId = params.scanId ?? this.generateScanId();
 
     this.logger.log(
       `Ichimoku thick-cloud pullback scan started for ${targetSymbols.length} symbols (${interval}, exchange=${exchange}, minThickness=${minCloudThicknessPct}%, tolerance=${touchTolerancePct}%, lookback=${breakoutLookbackBars})`,
     );
 
+    this.emitProgress(scanId, {
+      type: 'progress',
+      processed: 0,
+      total: targetSymbols.length,
+      matches: 0,
+      filtered: 0,
+      rate: 0,
+      elapsed: 0,
+      eta: 0,
+      message: `Ichimoku Thick Cloud Pullback scan started for ${targetSymbols.length} symbols (${interval}, exchange=${exchange})`,
+    });
+
     const concurrency = 5;
     const matches: IchimokuThickCloudPullbackSignal[] = [];
+    const startTime = Date.now();
+    let processed = 0;
+    let filtered = 0;
 
     for (let i = 0; i < targetSymbols.length; i += concurrency) {
+      if (this.cancelledScans.has(scanId)) {
+        this.logger.log(
+          `Thick-cloud scan ${scanId} cancelled at ${processed}/${targetSymbols.length}`,
+        );
+        break;
+      }
       const batch = targetSymbols.slice(i, i + concurrency);
       const results = await Promise.all(
-        batch.map((sym) =>
-          this.evaluateThickCloudPullback(
+        batch.map((sym) => {
+          this.logger.log(`[${exchange}] scanning ${sym} (thick cloud)`);
+          return this.evaluateThickCloudPullback(
             sym,
             interval,
             exchange,
             minCloudThicknessPct,
             touchTolerancePct,
             breakoutLookbackBars,
-          ),
-        ),
+          );
+        }),
       );
-      for (const signal of results) {
-        if (signal) matches.push(signal);
+      if (this.cancelledScans.has(scanId)) {
+        this.logger.log(
+          `Thick-cloud scan ${scanId} cancelled after batch at ${processed}/${targetSymbols.length}`,
+        );
+        break;
       }
+      results.forEach((signal, idx) => {
+        const sym = batch[idx];
+        if (signal) {
+          matches.push(signal);
+          this.emitProgress(scanId, {
+            type: 'debug',
+            processed,
+            total: targetSymbols.length,
+            matches: matches.length,
+            filtered,
+            rate: 0,
+            elapsed: 0,
+            eta: 0,
+            message: `[${exchange}] [${signal.symbol}] ✅ ACCEPTED (${
+              signal.direction === 'BULLISH' ? 'pullback down' : 'pullback up'
+            }, thickness ${signal.cloudThicknessPct.toFixed(2)}%)`,
+            details: { symbol: signal.symbol, reason: 'match_found', signal },
+          });
+        } else {
+          filtered++;
+          this.emitProgress(scanId, {
+            type: 'debug',
+            processed,
+            total: targetSymbols.length,
+            matches: matches.length,
+            filtered,
+            rate: 0,
+            elapsed: 0,
+            eta: 0,
+            message: `[${exchange}] [${sym}] ✗ filtered out`,
+            details: { symbol: sym, reason: 'filtered_out' },
+          });
+        }
+      });
+      processed += batch.length;
+      const elapsed = (Date.now() - startTime) / 1000;
+      const rate = processed / (elapsed || 1);
+      const eta = rate > 0 ? (targetSymbols.length - processed) / rate : 0;
+      this.emitProgress(scanId, {
+        type: 'progress',
+        processed,
+        total: targetSymbols.length,
+        matches: matches.length,
+        filtered,
+        rate,
+        elapsed,
+        eta,
+        message: `Progress: ${processed}/${targetSymbols.length} | Matches: ${matches.length} | Filtered: ${filtered}`,
+      });
     }
 
     matches.sort((a, b) => b.cloudThicknessPct - a.cloudThicknessPct);
+
+    const wasCancelled = this.cancelledScans.has(scanId);
+    this.cancelledScans.delete(scanId);
+
+    this.emitProgress(scanId, {
+      type: 'complete',
+      processed: wasCancelled ? processed : targetSymbols.length,
+      total: targetSymbols.length,
+      matches: matches.length,
+      filtered,
+      rate: targetSymbols.length / ((Date.now() - startTime) / 1000 || 1),
+      elapsed: (Date.now() - startTime) / 1000,
+      eta: 0,
+      message: wasCancelled
+        ? `Thick-cloud scan cancelled after ${processed}/${targetSymbols.length} symbols | Matches: ${matches.length}`
+        : `Thick-cloud scan complete! ${targetSymbols.length} symbols | Matches: ${matches.length} | Filtered: ${filtered}`,
+      details: wasCancelled ? { reason: 'cancelled' } : undefined,
+    });
 
     return {
       timestamp: new Date().toISOString(),
@@ -263,7 +471,7 @@ export class IchimokuScannerService {
       exchange,
       minCloudThicknessPct,
       touchTolerancePct,
-      totalScanned: targetSymbols.length,
+      totalScanned: wasCancelled ? processed : targetSymbols.length,
       matches,
     };
   }
@@ -294,6 +502,236 @@ export class IchimokuScannerService {
       );
       return null;
     }
+  }
+
+  async scanMultiTfCloudBottom(
+    params: {
+      symbols?: string;
+      limit?: number | string;
+      exchange?: string;
+      thresholdPct?: number;
+      scanId?: string;
+    } = {},
+  ): Promise<{
+    timestamp: string;
+    exchange: string;
+    thresholdPct: number;
+    totalScanned: number;
+    matches: {
+      symbol: string;
+      price: number;
+      score: number;
+      maxScore: number;
+      timeframes: {
+        timeframe: string;
+        isBottom: boolean;
+        price?: number;
+        cloudBottom?: number;
+        distancePct?: number;
+      }[];
+    }[];
+  }> {
+    const targetSymbols = await this.resolveTargetSymbols(
+      params.symbols,
+      params.limit,
+      params.exchange,
+    );
+    const exchange = (params.exchange as SupportedExchange) ?? 'binance';
+    const thresholdPct = this.normalizeThreshold(params.thresholdPct);
+    const scanId = params.scanId ?? this.generateScanId();
+
+    const TIMEFRAMES: { tf: string; weight: number }[] = [
+      { tf: '4h', weight: 1 },
+      { tf: '8h', weight: 2 },
+      { tf: '12h', weight: 3 },
+      { tf: '1d', weight: 4 },
+      { tf: '1w', weight: 5 },
+    ];
+    const maxScore = TIMEFRAMES.reduce((a, b) => a + b.weight, 0);
+
+    this.logger.log(
+      `Ichimoku multi-TF cloud-bottom scan started for ${targetSymbols.length} symbols (exchange=${exchange}, threshold=${thresholdPct}%)`,
+    );
+
+    this.emitProgress(scanId, {
+      type: 'progress',
+      processed: 0,
+      total: targetSymbols.length,
+      matches: 0,
+      filtered: 0,
+      rate: 0,
+      elapsed: 0,
+      eta: 0,
+      message: `Multi-TF cloud-bottom scan started for ${targetSymbols.length} symbols (exchange=${exchange})`,
+    });
+
+    const concurrency = 3;
+    const matches: any[] = [];
+    const startTime = Date.now();
+    const logInterval = Math.max(1, Math.floor(targetSymbols.length / 20));
+    let processed = 0;
+    let filtered = 0;
+    let currentBatch: string[] = [];
+
+    const heartbeat = setInterval(() => {
+      const elapsed = (Date.now() - startTime) / 1000;
+      const rate = processed / (elapsed || 1);
+      const eta = rate > 0 ? (targetSymbols.length - processed) / rate : 0;
+      const pct =
+        targetSymbols.length > 0
+          ? ((processed / targetSymbols.length) * 100).toFixed(1)
+          : '0';
+      this.emitProgress(scanId, {
+        type: 'debug',
+        processed,
+        total: targetSymbols.length,
+        matches: matches.length,
+        filtered,
+        rate,
+        elapsed,
+        eta,
+        message:
+          `[${elapsed.toFixed(0)}s] Working on: ${currentBatch.join(', ') || '-'} | ` +
+          `Done: ${processed}/${targetSymbols.length} (${pct}%) | Matches: ${matches.length}`,
+        details: { reason: 'heartbeat' },
+      });
+    }, 1000);
+
+    try {
+      for (let i = 0; i < targetSymbols.length; i += concurrency) {
+        if (this.cancelledScans.has(scanId)) {
+          this.logger.log(`Scan ${scanId} cancelled by request`);
+          currentBatch = [];
+          break;
+        }
+        const batch = targetSymbols.slice(i, i + concurrency);
+        currentBatch = batch;
+        const results = await Promise.all(
+          batch.map(async (sym) => {
+            try {
+              const timeframes: any[] = [];
+              let score = 0;
+              let price = 0;
+              for (const { tf, weight } of TIMEFRAMES) {
+                const candles = await this.loadCandles(sym, tf, exchange);
+                if (!candles) {
+                  timeframes.push({ timeframe: tf, isBottom: false });
+                  continue;
+                }
+                const snapshot = this.computeSnapshot(candles);
+                if (!snapshot || snapshot.cloudBottom === 0) {
+                  timeframes.push({ timeframe: tf, isBottom: false });
+                  continue;
+                }
+                const p = snapshot.price;
+                if (price === 0) price = p;
+                const distancePct =
+                  ((p - snapshot.cloudBottom) / snapshot.cloudBottom) * 100;
+                const isBottom = Math.abs(distancePct) <= thresholdPct;
+                timeframes.push({
+                  timeframe: tf,
+                  isBottom,
+                  price: p,
+                  cloudBottom: snapshot.cloudBottom,
+                  distancePct,
+                });
+                if (isBottom) score += weight;
+              }
+              if (score === 0) {
+                filtered++;
+                this.emitProgress(scanId, {
+                  type: 'debug',
+                  processed,
+                  total: targetSymbols.length,
+                  matches: matches.length,
+                  filtered,
+                  rate: 0,
+                  elapsed: 0,
+                  eta: 0,
+                  message: `[${exchange}] [${sym}] filtered out`,
+                  details: { symbol: sym, reason: 'filtered_out' },
+                });
+                return null;
+              }
+              const signal = {
+                symbol: sym,
+                price,
+                score,
+                maxScore,
+                timeframes,
+              };
+              matches.push(signal);
+              this.emitProgress(scanId, {
+                type: 'debug',
+                processed,
+                total: targetSymbols.length,
+                matches: matches.length,
+                filtered,
+                rate: 0,
+                elapsed: 0,
+                eta: 0,
+                message: `[${exchange}] [${sym}] accepted (score ${score}/${maxScore})`,
+                details: { symbol: sym, reason: 'match_found', signal },
+              });
+              return signal;
+            } catch (error) {
+              const msg =
+                error instanceof Error ? error.message : String(error);
+              this.logger.warn(
+                `Ichimoku multi-TF cloud-bottom evaluation failed for ${sym}`,
+                msg,
+              );
+              return null;
+            }
+          }),
+        );
+        processed += batch.length;
+        const elapsed = (Date.now() - startTime) / 1000;
+        const rate = processed / (elapsed || 1);
+        const eta = rate > 0 ? (targetSymbols.length - processed) / rate : 0;
+        this.emitProgress(scanId, {
+          type: 'progress',
+          processed,
+          total: targetSymbols.length,
+          matches: matches.length,
+          filtered,
+          rate,
+          elapsed,
+          eta,
+          message: `Progress: ${processed}/${targetSymbols.length} | Matches: ${matches.length} | Filtered: ${filtered}`,
+        });
+      }
+    } finally {
+      clearInterval(heartbeat);
+    }
+
+    matches.sort((a, b) => b.score - a.score);
+
+    const wasCancelled = this.cancelledScans.has(scanId);
+    this.cancelledScans.delete(scanId);
+
+    this.emitProgress(scanId, {
+      type: 'complete',
+      processed: wasCancelled ? processed : targetSymbols.length,
+      total: targetSymbols.length,
+      matches: matches.length,
+      filtered,
+      rate: targetSymbols.length / ((Date.now() - startTime) / 1000 || 1),
+      elapsed: (Date.now() - startTime) / 1000,
+      eta: 0,
+      message: wasCancelled
+        ? `Scan cancelled after ${processed}/${targetSymbols.length} symbols | Matches: ${matches.length}`
+        : `Scan complete! ${targetSymbols.length} symbols | Matches: ${matches.length}`,
+      details: wasCancelled ? { reason: 'cancelled' } : undefined,
+    });
+
+    return {
+      timestamp: new Date().toISOString(),
+      exchange,
+      thresholdPct,
+      totalScanned: targetSymbols.length,
+      matches,
+    };
   }
 
   private async loadCandles(
@@ -467,6 +905,7 @@ export class IchimokuScannerService {
     const targetSymbols = await this.resolveTargetSymbols(
       params.symbols,
       params.limit,
+      params.exchange,
     );
     const interval = params.interval ?? '1d';
     const exchange = (params.exchange as SupportedExchange) ?? 'binance';
@@ -634,58 +1073,97 @@ export class IchimokuScannerService {
     const snapshot = this.computeSnapshot(candles);
     if (!snapshot) return null;
 
-    const { price, tenkan, kijun, spanA, spanB, cloudTop, cloudBottom } =
-      snapshot;
-    if (cloudBottom === 0) return null;
+    const { cloudTop, cloudBottom } = snapshot;
+    if (cloudBottom === 0 || cloudTop === 0) return null;
 
     const cloudThicknessPct = ((cloudTop - cloudBottom) / cloudBottom) * 100;
     if (cloudThicknessPct < minCloudThicknessPct) return null;
 
-    const distanceToCloudBottomPct =
-      ((price - cloudBottom) / cloudBottom) * 100;
     const lastCandle = candles[candles.length - 1];
-    const touchBandTop = cloudBottom * (1 + touchTolerancePct / 100);
-
-    const closedDeepInsideCloud = lastCandle.close < cloudBottom;
-    const clearlyAboveTouch = lastCandle.low > touchBandTop;
-    if (closedDeepInsideCloud || clearlyAboveTouch) return null;
-
-    const wickTouchedBottom =
-      lastCandle.low <= touchBandTop && lastCandle.close >= cloudBottom;
-    const insideNearBottom =
-      lastCandle.close >= cloudBottom && lastCandle.close <= touchBandTop;
-    if (!wickTouchedBottom && !insideNearBottom) return null;
-
-    const pullbackTouchType = insideNearBottom
-      ? lastCandle.low <= cloudBottom
-        ? 'WICK_TOUCH'
-        : 'INSIDE_NEAR_BOTTOM'
-      : 'CLOSE_ABOVE_BOTTOM';
-
-    const cloudSeries = this.computeCloudSeries(candles);
-    const breakout = this.findBullishBreakoutBeforePullback(
-      candles,
-      cloudSeries,
-      breakoutLookbackBars,
-    );
-    if (!breakout) return null;
-
-    return {
+    const base = {
       symbol,
-      price,
-      tenkan,
-      kijun,
-      spanA,
-      spanB,
+      price: snapshot.price,
+      tenkan: snapshot.tenkan,
+      kijun: snapshot.kijun,
+      spanA: snapshot.spanA,
+      spanB: snapshot.spanB,
       cloudTop,
       cloudBottom,
       cloudThicknessPct,
-      breakoutBarsAgo: breakout.barsAgo,
-      breakoutPrice: breakout.price,
-      pullbackTouchType,
-      distanceToCloudBottomPct,
-      signal: 'THICK_CLOUD_PULLBACK',
+      signal: 'THICK_CLOUD_PULLBACK' as const,
     };
+
+    // Bullish setup: broke above the cloud earlier, now dipped back to its bottom edge.
+    const touchBandTop = cloudBottom * (1 + touchTolerancePct / 100);
+    const closedBelowBottom = lastCandle.close < cloudBottom;
+    const clearlyAboveBottomBand = lastCandle.low > touchBandTop;
+    if (!closedBelowBottom && !clearlyAboveBottomBand) {
+      const wickTouchedBottom =
+        lastCandle.low <= touchBandTop && lastCandle.close >= cloudBottom;
+      const insideNearBottom =
+        lastCandle.close >= cloudBottom && lastCandle.close <= touchBandTop;
+      if (wickTouchedBottom || insideNearBottom) {
+        const cloudSeries = this.computeCloudSeries(candles);
+        const breakout = this.findBullishBreakoutBeforePullback(
+          candles,
+          cloudSeries,
+          breakoutLookbackBars,
+        );
+        if (breakout) {
+          return {
+            ...base,
+            direction: 'BULLISH',
+            cloudEdge: 'BOTTOM',
+            breakoutBarsAgo: breakout.barsAgo,
+            breakoutPrice: breakout.price,
+            pullbackTouchType: insideNearBottom
+              ? lastCandle.low <= cloudBottom
+                ? 'WICK_TOUCH'
+                : 'INSIDE_NEAR_BOTTOM'
+              : 'CLOSE_ABOVE_BOTTOM',
+            distanceToCloudEdgePct:
+              ((snapshot.price - cloudBottom) / cloudBottom) * 100,
+          };
+        }
+      }
+    }
+
+    // Bearish setup: broke below the cloud earlier, now rallied back to its top edge.
+    const touchBandBottom = cloudTop * (1 - touchTolerancePct / 100);
+    const closedAboveTop = lastCandle.close > cloudTop;
+    const clearlyBelowTopBand = lastCandle.high < touchBandBottom;
+    if (!closedAboveTop && !clearlyBelowTopBand) {
+      const wickTouchedTop =
+        lastCandle.high >= touchBandBottom && lastCandle.close <= cloudTop;
+      const insideNearTop =
+        lastCandle.close <= cloudTop && lastCandle.close >= touchBandBottom;
+      if (wickTouchedTop || insideNearTop) {
+        const cloudSeries = this.computeCloudSeries(candles);
+        const breakout = this.findBearishBreakoutBeforePullback(
+          candles,
+          cloudSeries,
+          breakoutLookbackBars,
+        );
+        if (breakout) {
+          return {
+            ...base,
+            direction: 'BEARISH',
+            cloudEdge: 'TOP',
+            breakoutBarsAgo: breakout.barsAgo,
+            breakoutPrice: breakout.price,
+            pullbackTouchType: insideNearTop
+              ? lastCandle.high >= cloudTop
+                ? 'WICK_TOUCH'
+                : 'INSIDE_NEAR_TOP'
+              : 'CLOSE_BELOW_TOP',
+            distanceToCloudEdgePct:
+              ((snapshot.price - cloudTop) / cloudTop) * 100,
+          };
+        }
+      }
+    }
+
+    return null;
   }
 
   private computeCloudSeries(candles: Candle[]): Array<CloudPoint | null> {
@@ -771,6 +1249,57 @@ export class IchimokuScannerService {
     return breakout;
   }
 
+  private findBearishBreakoutBeforePullback(
+    candles: Candle[],
+    cloudSeries: Array<CloudPoint | null>,
+    lookbackBars: number,
+  ): { barsAgo: number; price: number } | null {
+    const last = candles.length - 1;
+    const start = Math.max(77, last - lookbackBars);
+
+    let breakout: { barsAgo: number; price: number } | null = null;
+    let wasBelowCloud = false;
+
+    for (let i = start; i < last; i++) {
+      const cloud = cloudSeries[i];
+      if (!cloud) continue;
+
+      const close = candles[i].close;
+      const prevClose = i > 0 ? candles[i - 1].close : close;
+      const prevCloud = cloudSeries[i - 1];
+
+      const crossedDown =
+        prevCloud != null &&
+        prevClose >= prevCloud.cloudBottom &&
+        close < cloud.cloudBottom;
+      const closedBelow = close < cloud.cloudBottom;
+
+      if (crossedDown) {
+        breakout = { barsAgo: last - i, price: close };
+        wasBelowCloud = true;
+        continue;
+      }
+
+      if (breakout && closedBelow) {
+        wasBelowCloud = true;
+      }
+
+      // If it re-claimed the cloud after the breakdown and never traded below,
+      // the bearish breakout is stale.
+      if (
+        breakout &&
+        prevCloud != null &&
+        close > cloud.cloudTop &&
+        !wasBelowCloud
+      ) {
+        breakout = null;
+      }
+    }
+
+    if (!breakout || breakout.barsAgo < 2) return null;
+    return breakout;
+  }
+
   private normalizePositive(
     value: number | string | undefined,
     fallback: number,
@@ -791,6 +1320,7 @@ export class IchimokuScannerService {
   private async resolveTargetSymbols(
     symbols: string | undefined,
     limit: number | string | undefined,
+    exchange?: string,
   ): Promise<string[]> {
     let resolved: string[];
 
@@ -800,7 +1330,7 @@ export class IchimokuScannerService {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
     } else {
-      resolved = await this.getStoredUsdtSymbols();
+      resolved = await this.getStoredUsdtSymbols(exchange);
     }
 
     const parsedLimit = Number(limit);
@@ -840,18 +1370,7 @@ export class IchimokuScannerService {
     return min;
   }
 
-  async getStoredUsdtSymbols(): Promise<string[]> {
-    const stored = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols: string[] = [];
-    for (const s of stored.symbols as FuturesSymbol[]) {
-      if (
-        s.quoteAsset === 'USDT' &&
-        s.status === 'TRADING' &&
-        s.contractType === 'PERPETUAL'
-      ) {
-        symbols.push(s.symbol);
-      }
-    }
-    return symbols;
+  async getStoredUsdtSymbols(exchange?: string): Promise<string[]> {
+    return this.klineService.getUsdtSymbols(exchange);
   }
 }

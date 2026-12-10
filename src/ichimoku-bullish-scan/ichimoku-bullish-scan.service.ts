@@ -8,7 +8,7 @@ import type {
   IchimokuBullishSignal,
 } from './types/ichimoku-bullish-scan.types';
 
-type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit';
+type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit' | 'okx';
 
 const MIN_CANDLES = 100;
 const DEFAULT_LOOKBACK_BARS = 20;
@@ -80,7 +80,7 @@ export class IchimokuBullishScanService {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
     } else {
-      symbols = await this.getStoredUsdtSymbols();
+      symbols = await this.getStoredUsdtSymbols(params.exchange);
     }
     const limit = params.limit ? Number(params.limit) : 0;
     if (limit > 0) symbols = symbols.slice(0, limit);
@@ -354,18 +354,7 @@ export class IchimokuBullishScanService {
     return Math.min(parsed, max);
   }
 
-  private async getStoredUsdtSymbols(): Promise<string[]> {
-    const stored = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols: string[] = [];
-    for (const s of stored.symbols as any[]) {
-      if (
-        s.quoteAsset === 'USDT' &&
-        s.status === 'TRADING' &&
-        s.contractType === 'PERPETUAL'
-      ) {
-        symbols.push(s.symbol);
-      }
-    }
-    return symbols;
+  private async getStoredUsdtSymbols(exchange?: string): Promise<string[]> {
+    return this.klineService.getUsdtSymbols(exchange);
   }
 }

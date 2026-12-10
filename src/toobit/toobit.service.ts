@@ -15,7 +15,6 @@ import { RedisService } from 'src/redis/redis.service';
 export class ToobitService {
   private readonly logger = new Logger(ToobitService.name);
 
-  private readonly FUNDING_CACHE_TTL = 7 * 24 * 60 * 60;
   private readonly KLINES_CACHE_TTL = 5 * 60;
   private readonly OI_CACHE_TTL = 5 * 60;
   private readonly TICKERS_CACHE_TTL = 60;
@@ -52,49 +51,47 @@ export class ToobitService {
     let currentStartTime = startTime;
 
     const toobitInterval = this.mapInterval(interval);
-    const toobitSymbol = symbol.endsWith('USDT') ? symbol : `${symbol}USDT`;
+    const toobitSymbol = this.toToobitSymbol(symbol);
 
     while (currentStartTime < endTime) {
       try {
-        const response = await axios.get(
-          `${this.baseUrl}/api/v1/market/kline`,
-          {
-            params: {
-              symbol: toobitSymbol,
-              interval: toobitInterval,
-              startTime: currentStartTime,
-              endTime,
-              limit,
-            },
-            headers: {
-              'User-Agent': 'Mozilla/5.0',
-            },
+        const response = await axios.get(`${this.baseUrl}/quote/v1/klines`, {
+          params: {
+            symbol: toobitSymbol,
+            interval: toobitInterval,
+            startTime: currentStartTime,
+            endTime,
+            limit,
           },
-        );
+          headers: {
+            'User-Agent': 'Mozilla/5.0',
+          },
+        });
 
-        const data = response.data?.data ?? response.data?.result?.list;
+        const data = Array.isArray(response.data)
+          ? response.data
+          : (response.data?.data ?? response.data?.result ?? []);
         if (!data || data.length === 0) break;
 
         for (const item of data) {
+          const openTime = Number(item[0]);
           allKlines.push([
-            Number(item[0] ?? item[1]),
-            item[1] ?? item[2],
-            item[2] ?? item[3],
-            item[3] ?? item[4],
-            item[4] ?? item[5],
-            item[5] ?? item[6],
-            Number(item[0] ?? item[1]) + this.getIntervalMs(interval),
-            item[6] ?? item[7],
-            0,
-            item[7] ?? item[8],
-            item[8] ?? item[9],
+            openTime,
+            item[1],
+            item[2],
+            item[3],
+            item[4],
+            item[5],
+            openTime + this.getIntervalMs(interval),
+            item[7] ?? '0',
+            Number(item[8] ?? 0),
+            item[9] ?? '0',
+            item[10] ?? '0',
             '0',
           ]);
         }
 
-        const lastTimestamp = Number(
-          data[data.length - 1][0] ?? data[data.length - 1][1],
-        );
+        const lastTimestamp = Number(data[data.length - 1][0]);
         currentStartTime = lastTimestamp + 1;
 
         if (data.length < limit) break;
@@ -139,7 +136,7 @@ export class ToobitService {
 
     try {
       const response = await axios.get(
-        `${this.baseUrl}/api/v1/market/tickers`,
+        `${this.baseUrl}/quote/v1/contract/ticker/24hr`,
         {
           headers: {
             'User-Agent': 'Mozilla/5.0',
@@ -147,11 +144,23 @@ export class ToobitService {
         },
       );
 
-      const result = response.data?.data ?? response.data?.result;
-      if (!result) return [];
+      const result = Array.isArray(response.data)
+        ? response.data
+        : (response.data?.data ?? response.data?.result);
+      if (!Array.isArray(result)) return [];
 
-      await this.redisService.setJson(cacheKey, result, this.TICKERS_CACHE_TTL);
-      return result;
+      const tickers = result
+        .filter((t: Record<string, string>) =>
+          String(t.s ?? '').endsWith('-SWAP-USDT'),
+        )
+        .map((t: Record<string, string>) => ({
+          symbol: this.fromToobitSymbol(String(t.s)),
+          lastPrice: String(t.c ?? '0'),
+          volume24h: String(t.qv ?? t.v ?? '0'),
+        }));
+
+      await this.redisService.setJson(cacheKey, tickers, this.TICKERS_CACHE_TTL);
+      return tickers;
     } catch (error) {
       this.logger.warn(`Toobit tickers fetch failed: ${error}`);
       return [];
@@ -175,12 +184,10 @@ export class ToobitService {
 
     try {
       const response = await axios.get(
-        `${this.baseUrl}/api/v1/market/open-interest`,
+        `${this.baseUrl}/quote/v1/openInterest`,
         {
           params: {
-            symbol: symbol.endsWith('USDT') ? symbol : `${symbol}USDT`,
-            startTime,
-            endTime,
+            symbol: this.toToobitSymbol(symbol),
           },
           headers: {
             'User-Agent': 'Mozilla/5.0',
@@ -188,38 +195,21 @@ export class ToobitService {
         },
       );
 
-      const result = response.data?.data ?? response.data?.result;
-      if (!result) {
-        await this.redisService.setJson(cacheKey, allData, this.OI_CACHE_TTL);
-        return allData;
-      }
-
-      const items = Array.isArray(result) ? result : (result.list ?? []);
-      for (const item of items) {
-        allData.push({
-          symbol,
-          sumOpenInterest: item.openInterest ?? item.sumOpenInterest ?? '0',
-          sumOpenInterestValue:
-            item.sumOpenInterestValue ?? item.openInterestValue ?? '0',
-          timestamp: Number(item.timestamp ?? item.time ?? Date.now()),
-        });
+      const list = response.data?.openInterestList as
+        | Array<{ size?: string; symbol?: string }>
+        | undefined;
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          allData.push({
+            symbol,
+            sumOpenInterest: String(item.size ?? '0'),
+            sumOpenInterestValue: '0',
+            timestamp: Date.now(),
+          });
+        }
       }
     } catch (error) {
-      if (axios.isAxiosError(error)) {
-        if (error.response?.status === 403) {
-          this.logger.warn(`Toobit OI: symbol ${symbol} not available (403)`);
-        } else if (error.response?.status === 404) {
-          this.logger.debug(`Toobit OI: no data for ${symbol} (404)`);
-        } else {
-          this.logger.warn(
-            `Toobit open interest fetch failed for ${symbol}: ${error}`,
-          );
-        }
-      } else {
-        this.logger.warn(
-          `Toobit open interest fetch failed for ${symbol}: ${error}`,
-        );
-      }
+      this.logger.warn(`Toobit open interest fetch failed for ${symbol}: ${error}`);
     }
 
     await this.redisService.setJson(cacheKey, allData, this.OI_CACHE_TTL);
@@ -231,16 +221,15 @@ export class ToobitService {
     startTime: number,
     endTime: number,
   ): Promise<BinanceFundingRate[]> {
-    const apiData: BinanceFundingRate[] = [];
+    const toobitSymbol = this.toToobitSymbol(symbol);
 
     try {
       const response = await axios.get(
-        `${this.baseUrl}/api/v1/market/funding-rate`,
+        `${this.baseUrl}/api/v1/futures/historyFundingRate`,
         {
           params: {
-            symbol: symbol.endsWith('USDT') ? symbol : `${symbol}USDT`,
-            startTime,
-            endTime,
+            symbol: toobitSymbol,
+            limit: 1000,
           },
           headers: {
             'User-Agent': 'Mozilla/5.0',
@@ -248,70 +237,31 @@ export class ToobitService {
         },
       );
 
-      const result = response.data?.data ?? response.data?.result;
-      if (result) {
-        const items = Array.isArray(result) ? result : (result.list ?? []);
-        for (const item of items) {
-          const fundingRate: BinanceFundingRate = {
-            symbol,
-            fundingRate: item.fundingRate ?? item.rate ?? '0',
-            fundingTime: Number(
-              item.fundingTime ?? item.fundingRateTimestamp ?? item.time,
-            ),
-          };
-          apiData.push(fundingRate);
+      const result = Array.isArray(response.data)
+        ? response.data
+        : (response.data?.data ?? response.data?.result);
+      if (!Array.isArray(result)) return [];
 
-          const cacheKey = `toobit:funding:${symbol}:${fundingRate.fundingTime}`;
-          await this.redisService.setJson(
-            cacheKey,
-            fundingRate,
-            this.FUNDING_CACHE_TTL,
-          );
-        }
-      }
-    } catch (error) {
-      if (axios.isAxiosError(error)) {
-        if (error.response?.status === 403) {
-          this.logger.warn(
-            `Toobit funding: symbol ${symbol} not available (403)`,
-          );
-        } else {
-          this.logger.warn(
-            `Toobit funding rate fetch failed for ${symbol}: ${error}`,
-          );
-        }
-      } else {
-        this.logger.warn(
-          `Toobit funding rate fetch failed for ${symbol}: ${error}`,
+      const rates: BinanceFundingRate[] = result
+        .map((item: Record<string, string>) => ({
+          symbol,
+          fundingRate: String(item.settleRate ?? '0'),
+          fundingTime: Number(item.settleTime),
+        }))
+        .filter(
+          (r) =>
+            Number.isFinite(r.fundingTime) &&
+            r.fundingTime >= startTime &&
+            r.fundingTime <= endTime,
         );
-      }
-    }
 
-    const redisData: BinanceFundingRate[] = [];
-    const step = 8 * 60 * 60 * 1000;
-
-    for (let t = startTime; t <= endTime; t += step) {
-      const cacheKey = `toobit:funding:${symbol}:${t}`;
-      const cached =
-        await this.redisService.getJson<BinanceFundingRate>(cacheKey);
-      if (cached) {
-        redisData.push(cached);
-      }
+      return rates.sort((a, b) => a.fundingTime - b.fundingTime);
+    } catch (error) {
+      this.logger.warn(
+        `Toobit funding rate fetch failed for ${symbol}: ${error}`,
+      );
+      return [];
     }
-
-    const merged = new Map<number, BinanceFundingRate>();
-    for (const item of apiData) {
-      merged.set(item.fundingTime, item);
-    }
-    for (const item of redisData) {
-      if (!merged.has(item.fundingTime)) {
-        merged.set(item.fundingTime, item);
-      }
-    }
-
-    return Array.from(merged.values()).sort(
-      (a, b) => a.fundingTime - b.fundingTime,
-    );
   }
 
   async getLiquidationOrders(
@@ -319,59 +269,19 @@ export class ToobitService {
     startTime: number,
     endTime: number,
   ): Promise<BinanceLiquidationOrder[]> {
-    try {
-      const response = await axios.get(
-        `${this.baseUrl}/api/v1/market/liquidation-orders`,
-        {
-          params: {
-            symbol: symbol.endsWith('USDT') ? symbol : `${symbol}USDT`,
-            startTime,
-            endTime,
-            limit: 100,
-          },
-          headers: {
-            'User-Agent': 'Mozilla/5.0',
-          },
-        },
-      );
+    // Toobit exposes no public REST endpoint for liquidation orders.
+    return [];
+  }
 
-      const result = response.data?.data ?? response.data?.result;
-      if (!result) return [];
+  private toToobitSymbol(symbol: string): string {
+    const upper = symbol.toUpperCase();
+    if (upper.endsWith('-SWAP-USDT')) return upper;
+    if (upper.endsWith('USDT')) return `${upper.slice(0, -4)}-SWAP-USDT`;
+    return `${upper}-SWAP-USDT`;
+  }
 
-      const items = Array.isArray(result) ? result : (result.list ?? []);
-      return items.map((item: Record<string, string>) => ({
-        symbol,
-        side: item.side?.toUpperCase() === 'BUY' ? 'BUY' : 'SELL',
-        price: item.price,
-        origQty: item.origQty ?? item.size ?? item.quantity,
-        executedQty: item.executedQty ?? item.size ?? item.quantity,
-        averagePrice: item.averagePrice ?? item.price,
-        status: item.status ?? 'FILLED',
-        timeInForce: item.timeInForce ?? 'GTC',
-        type: item.type ?? 'MARKET',
-        clientOrderId: `toobit-${item.time ?? item.clientOrderId ?? Date.now()}`,
-        lastUpdateTime: Number(item.time ?? item.lastUpdateTime ?? Date.now()),
-      }));
-    } catch (error) {
-      if (axios.isAxiosError(error)) {
-        if (error.response?.status === 403) {
-          this.logger.warn(
-            `Toobit liquidation: symbol ${symbol} not available (403)`,
-          );
-        } else if (error.response?.status === 404) {
-          this.logger.debug(`Toobit liquidation: no data for ${symbol} (404)`);
-        } else {
-          this.logger.warn(
-            `Toobit liquidation fetch failed for ${symbol}: ${error}`,
-          );
-        }
-      } else {
-        this.logger.warn(
-          `Toobit liquidation fetch failed for ${symbol}: ${error}`,
-        );
-      }
-      return [];
-    }
+  private fromToobitSymbol(symbol: string): string {
+    return symbol.replace('-SWAP-USDT', 'USDT');
   }
 
   private mapInterval(interval: string): string {

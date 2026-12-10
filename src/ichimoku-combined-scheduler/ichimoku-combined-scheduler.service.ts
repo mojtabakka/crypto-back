@@ -3,9 +3,10 @@ import { Cron } from '@nestjs/schedule';
 
 import { IchimokuCombinedService } from '../ichimoku-combined/ichimoku-combined.service';
 import { TelegramService } from '../notification/telegram.service';
+import { appConfig } from '../config/env';
 
 const DEFAULT_EXCHANGE = 'binance';
-const CHAT_ID = process.env.TELEGRAM_CHAT_ID || '';
+const CHAT_ID = appConfig.telegram.chatId;
 
 @Injectable()
 export class IchimokuCombinedSchedulerService {

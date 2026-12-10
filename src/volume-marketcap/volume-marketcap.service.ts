@@ -23,7 +23,14 @@ interface BinanceOpenInterest {
   openInterest: string;
 }
 
-export type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit';
+export type SupportedExchange =
+  | 'binance'
+  | 'bybit'
+  | 'mexc'
+  | 'toobit'
+  | 'ourbit'
+  | 'lbank'
+  | 'okx';
 
 @Injectable()
 export class VolumeMarketCapService {

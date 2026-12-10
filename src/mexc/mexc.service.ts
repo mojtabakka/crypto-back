@@ -267,6 +267,51 @@ export class MexcService {
     return [];
   }
 
+  async getTickers(): Promise<
+    Array<{ symbol: string; lastPrice: string; volume24h: string }>
+  > {
+    const cacheKey = 'mexc:tickers:contract';
+
+    const cached =
+      await this.redisService.getJson<
+        Array<{ symbol: string; lastPrice: string; volume24h: string }>
+      >(cacheKey);
+    if (cached && cached.length > 0) {
+      return cached;
+    }
+
+    try {
+      const response = await axios.get(
+        `${this.baseUrl}/api/v1/contract/ticker`,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0',
+          },
+          timeout: 15000,
+        },
+      );
+
+      const data = response.data?.data as
+        | Array<{ symbol: string; lastPrice?: string; volume24?: string }>
+        | undefined;
+      if (!Array.isArray(data)) return [];
+
+      const tickers = data
+        .filter((t) => String(t.symbol).endsWith('_USDT'))
+        .map((t) => ({
+          symbol: String(t.symbol).replace('_', ''),
+          lastPrice: String(t.lastPrice ?? '0'),
+          volume24h: String(t.volume24 ?? '0'),
+        }));
+
+      await this.redisService.setJson(cacheKey, tickers, 60);
+      return tickers;
+    } catch (error) {
+      this.logger.warn(`MEXC tickers fetch failed: ${error}`);
+      return [];
+    }
+  }
+
   private intervalMs(interval: string): number {
     const map: Record<string, number> = {
       '1m': 60 * 1000,

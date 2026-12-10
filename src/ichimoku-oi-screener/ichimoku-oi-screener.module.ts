@@ -8,6 +8,7 @@ import { VolumeMarketCapModule } from 'src/volume-marketcap/volume-marketcap.mod
 import { NotificationModule } from 'src/notification/notification.module';
 import { IchimokuOiScreenerService } from './ichimoku-oi-screener.service';
 import { IchimokuOiScreenerController } from './ichimoku-oi-screener.controller';
+import { IchimokuOiScreenerGateway } from './ichimoku-oi-screener.gateway';
 
 @Module({
   imports: [
@@ -19,8 +20,8 @@ import { IchimokuOiScreenerController } from './ichimoku-oi-screener.controller'
     VolumeMarketCapModule,
     NotificationModule,
   ],
-  providers: [IchimokuOiScreenerService],
+  providers: [IchimokuOiScreenerService, IchimokuOiScreenerGateway],
   controllers: [IchimokuOiScreenerController],
-  exports: [IchimokuOiScreenerService],
+  exports: [IchimokuOiScreenerService, IchimokuOiScreenerGateway],
 })
 export class IchimokuOiScreenerModule {}

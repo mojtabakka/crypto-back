@@ -71,7 +71,7 @@ export class MarketSignalService {
     endTime: number,
     exchange: ExchangeName = 'binance',
   ): Promise<MultiTimeframeAnalysis> {
-    const cacheKey = `analysis:${symbol}:${startTime}:${endTime}`;
+    const cacheKey = `analysis:${exchange}:${symbol}:${startTime}:${endTime}`;
 
     const cached =
       await this.redisService.getJson<MultiTimeframeAnalysis>(cacheKey);

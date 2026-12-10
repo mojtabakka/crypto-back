@@ -1,4 +1,4 @@
-import { Controller, Get, Query, Sse } from '@nestjs/common';
+import { Controller, Get, Post, Query, Sse } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { IchimokuOiScreenerService } from './ichimoku-oi-screener.service';
 import type {
@@ -17,6 +17,7 @@ export class IchimokuOiScreenerController {
     @Query('interval') interval?: string,
     @Query('exchange') exchange?: string,
     @Query('direction') direction?: ScanDirection,
+    @Query('scanId') scanId?: string,
   ): Promise<{ matches: any[]; totalScanned: number }> {
     const result = await this.screener.scan({
       symbols,
@@ -24,8 +25,14 @@ export class IchimokuOiScreenerController {
       interval,
       exchange,
       direction,
+      scanId,
     });
     return { matches: result.matches, totalScanned: result.totalScanned };
+  }
+
+  @Post('cancel')
+  cancel(@Query('scanId') scanId: string) {
+    return this.screener.cancel(scanId);
   }
 
   @Sse('scan/stream')
@@ -35,6 +42,7 @@ export class IchimokuOiScreenerController {
     @Query('interval') interval?: string,
     @Query('exchange') exchange?: string,
     @Query('direction') direction?: ScanDirection,
+    @Query('scanId') scanId?: string,
   ): Observable<StreamMessage> {
     return this.screener.scanStream({
       symbols,
@@ -42,6 +50,7 @@ export class IchimokuOiScreenerController {
       interval,
       exchange,
       direction,
+      scanId,
     });
   }
 }

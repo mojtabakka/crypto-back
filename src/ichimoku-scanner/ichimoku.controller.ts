@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Post, Query } from '@nestjs/common';
 import { IchimokuScannerService } from './ichimoku.service';
 import type {
   IchimokuKumoTwistScanResult,
@@ -17,12 +17,14 @@ export class IchimokuScannerController {
     @Query('limit') limit?: string,
     @Query('interval') interval?: string,
     @Query('exchange') exchange?: string,
+    @Query('scanId') scanId?: string,
   ): Promise<IchimokuScanResult> {
     return this.scanner.scan({
       symbols,
       limit: limit ? Number(limit) : undefined,
       interval,
       exchange,
+      scanId,
     });
   }
 
@@ -52,6 +54,7 @@ export class IchimokuScannerController {
     @Query('minCloudThicknessPct') minCloudThicknessPct?: string,
     @Query('touchTolerancePct') touchTolerancePct?: string,
     @Query('breakoutLookbackBars') breakoutLookbackBars?: string,
+    @Query('scanId') scanId?: string,
   ): Promise<IchimokuThickCloudPullbackScanResult> {
     return this.scanner.scanThickCloudPullback({
       symbols,
@@ -67,6 +70,29 @@ export class IchimokuScannerController {
       breakoutLookbackBars: breakoutLookbackBars
         ? Number(breakoutLookbackBars)
         : undefined,
+      scanId,
+    });
+  }
+
+  @Post('cancel')
+  cancel(@Query('scanId') scanId: string) {
+    return this.scanner.cancel(scanId);
+  }
+
+  @Get('multi-tf-cloud-bottom')
+  async multiTfCloudBottom(
+    @Query('symbols') symbols?: string,
+    @Query('limit') limit?: string,
+    @Query('exchange') exchange?: string,
+    @Query('thresholdPct') thresholdPct?: string,
+    @Query('scanId') scanId?: string,
+  ): Promise<any> {
+    return this.scanner.scanMultiTfCloudBottom({
+      symbols,
+      limit: limit ? Number(limit) : undefined,
+      exchange,
+      thresholdPct: thresholdPct ? Number(thresholdPct) : undefined,
+      scanId,
     });
   }
 

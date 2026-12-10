@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { BinanceService } from 'src/binance/binance.service';
+import { ExchangeService } from 'src/exchange/exchange.service';
+import type { ExchangeName } from 'src/exchange/exchange.service';
 import type {
   FundingRateScanParams,
   FundingRateScanResult,
@@ -10,13 +11,15 @@ import type {
 export class FundingRateScreenerService {
   private readonly logger = new Logger(FundingRateScreenerService.name);
 
-  constructor(private readonly binanceService: BinanceService) {}
+  constructor(private readonly exchangeService: ExchangeService) {}
 
   async scan(
     params: FundingRateScanParams = {},
   ): Promise<FundingRateScanResult> {
     const interval = params.interval ?? '1d';
-    const exchange: string = params.exchange ?? 'binance';
+    const exchange = (
+      (params.exchange as string) || 'binance'
+    ).toLowerCase() as ExchangeName;
     const maxFundingRate = params.maxFundingRate ?? -0.05; // -0.05% default
 
     this.logger.log(
@@ -24,19 +27,23 @@ export class FundingRateScreenerService {
     );
 
     try {
-      const tickers = await this.binanceService.getTickers();
+      const tickers = await this.exchangeService.getTickers(exchange);
       const symbols = tickers
         .map((t) => t.symbol)
         .filter((s) => s.endsWith('USDT'));
+      const priceBySymbol = new Map(
+        tickers.map((t) => [t.symbol, t.lastPrice]),
+      );
 
       const matches: FundingRateSignal[] = [];
 
       for (const symbol of symbols) {
         try {
-          const fundingRateData = await this.binanceService.getFundingRate(
+          const fundingRateData = await this.exchangeService.getFundingRate(
             symbol,
             Date.now() - 24 * 60 * 60 * 1000,
             Date.now(),
+            exchange,
           );
 
           if (!fundingRateData || fundingRateData.length === 0) {
@@ -50,9 +57,7 @@ export class FundingRateScreenerService {
           if (fundingRatePct <= maxFundingRate) {
             matches.push({
               symbol,
-              price: parseFloat(
-                tickers.find((t) => t.symbol === symbol)?.lastPrice || '0',
-              ),
+              price: parseFloat(priceBySymbol.get(symbol) || '0'),
               fundingRate,
               fundingRatePct,
               timeframe: interval,

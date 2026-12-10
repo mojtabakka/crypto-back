@@ -1,14 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import axios from 'axios';
+import { appConfig } from '../config/env';
 
 @Injectable()
 export class TelegramService {
   private readonly logger = new Logger(TelegramService.name);
-  private readonly botToken =
-    process.env.TELEGRAM_BOT_TOKEN ||
-    '9046153053:AAF5DKIHEr4j6sNX3M2lY1IciyZKbtZeSc8';
-  private readonly botUsername =
-    process.env.TELEGRAM_BOT_USERNAME || 'mr_binovabot';
+  private readonly botToken = appConfig.telegram.botToken;
+  private readonly botUsername = appConfig.telegram.botUsername;
   private readonly apiUrl = `https://api.telegram.org/bot${this.botToken}`;
 
   async sendMessage(chatId: string, text: string): Promise<boolean> {

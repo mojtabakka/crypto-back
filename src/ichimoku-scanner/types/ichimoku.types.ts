@@ -49,6 +49,7 @@ export interface IchimokuScanParams {
   limit?: number;
   interval?: string;
   exchange?: string;
+  scanId?: string;
 }
 
 export interface IchimokuNearCloudBottomSignal {
@@ -92,10 +93,18 @@ export interface IchimokuThickCloudPullbackSignal {
   cloudTop: number;
   cloudBottom: number;
   cloudThicknessPct: number;
+  /** BULLISH: broke above the cloud earlier and pulled back down. BEARISH: broke below and pulled back up. */
+  direction: 'BULLISH' | 'BEARISH';
+  cloudEdge: 'TOP' | 'BOTTOM';
   breakoutBarsAgo: number;
   breakoutPrice: number;
-  pullbackTouchType: 'CLOSE_ABOVE_BOTTOM' | 'WICK_TOUCH' | 'INSIDE_NEAR_BOTTOM';
-  distanceToCloudBottomPct: number;
+  pullbackTouchType:
+    | 'CLOSE_ABOVE_BOTTOM'
+    | 'CLOSE_BELOW_TOP'
+    | 'WICK_TOUCH'
+    | 'INSIDE_NEAR_BOTTOM'
+    | 'INSIDE_NEAR_TOP';
+  distanceToCloudEdgePct: number;
   signal: 'THICK_CLOUD_PULLBACK';
 }
 
@@ -151,4 +160,5 @@ export interface IchimokuThickCloudPullbackScanParams {
   minCloudThicknessPct?: number;
   touchTolerancePct?: number;
   breakoutLookbackBars?: number;
+  scanId?: string;
 }

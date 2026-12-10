@@ -7,7 +7,7 @@ import type {
   IchimokuBaseConversionSignal,
 } from './types/ichimoku-base-conversion.types';
 
-type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit';
+type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit' | 'okx';
 
 const LOOKBACK_DAYS = 200;
 const MIN_CANDLES = 50;
@@ -56,7 +56,7 @@ export class IchimokuBaseConversionService {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
     } else {
-      symbols = await this.getStoredUsdtSymbols();
+      symbols = await this.getStoredUsdtSymbols(params.exchange);
     }
 
     const limit = params.limit ? Number(params.limit) : 0;
@@ -210,18 +210,7 @@ export class IchimokuBaseConversionService {
     return min;
   }
 
-  async getStoredUsdtSymbols(): Promise<string[]> {
-    const stored = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols: string[] = [];
-    for (const s of stored.symbols as FuturesSymbol[]) {
-      if (
-        s.quoteAsset === 'USDT' &&
-        s.status === 'TRADING' &&
-        s.contractType === 'PERPETUAL'
-      ) {
-        symbols.push(s.symbol);
-      }
-    }
-    return symbols;
+  async getStoredUsdtSymbols(exchange?: string): Promise<string[]> {
+    return this.klineService.getUsdtSymbols(exchange);
   }
 }

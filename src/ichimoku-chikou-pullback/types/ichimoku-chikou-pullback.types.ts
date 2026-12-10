@@ -34,4 +34,5 @@ export interface IchimokuChikouPullbackScanParams {
   limit?: number;
   interval?: string;
   exchange?: string;
+  scanId?: string;
 }

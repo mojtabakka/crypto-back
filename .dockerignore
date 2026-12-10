@@ -1,0 +1,17 @@
+node_modules
+dist
+coverage
+logs
+.env
+.env.*
+*.log
+.git
+.gitignore
+.graphify
+graphify-out
+.kilo
+nohup.out
+*.jpg
+README.md
+AGENTS.md
+test

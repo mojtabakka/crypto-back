@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import axios from 'axios';
 import Parser from 'rss-parser';
+import { appConfig } from '../config/env';
 
 import {
   CryptoEventItem,
@@ -300,7 +301,7 @@ export class NewsService {
     'https://api.coinmarketcal.com/v2/events';
 
   private readonly COINMARKETCAL_API_KEY =
-    process.env.CMC_API_KEY ?? 'cmc_live_019f6f114b7983c7860b0909e12c660f';
+    appConfig.news.coinMarketCalApiKey;
 
   private readonly SYMBOL_TO_CMC_NAME: Record<string, string> = {
     BTC: 'Bitcoin',

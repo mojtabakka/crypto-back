@@ -48,12 +48,16 @@ export class OkxService {
     }
 
     const allKlines: BinanceKline[] = [];
-    let currentStartTime = startTime;
+    const pageLimit = Math.min(limit, 300);
 
     const okxInterval = this.mapInterval(interval);
     const instId = symbol.replace('USDT', '-USDT-SWAP');
 
-    while (currentStartTime < endTime) {
+    // OKX pagination: `after` returns candles OLDER than the given ts and
+    // responses are newest-first, so walk backwards from endTime to startTime.
+    let cursor = endTime;
+
+    while (cursor > startTime) {
       try {
         const response = await axios.get(
           `${this.baseUrl}/api/v5/market/candles`,
@@ -61,9 +65,8 @@ export class OkxService {
             params: {
               instId,
               bar: okxInterval,
-              after: currentStartTime,
-              before: endTime,
-              limit,
+              after: cursor,
+              limit: pageLimit,
             },
             headers: {
               'User-Agent': 'Mozilla/5.0',
@@ -91,15 +94,16 @@ export class OkxService {
           ]);
         }
 
-        const lastTimestamp = Number(data[data.length - 1][0]);
-        currentStartTime = lastTimestamp + 1;
-
-        if (data.length < limit) break;
+        const oldestTimestamp = Number(data[data.length - 1][0]);
+        if (data.length < pageLimit) break;
+        cursor = oldestTimestamp;
       } catch (error) {
         this.logger.warn(`OKX klines fetch failed for ${symbol}: ${error}`);
         break;
       }
     }
+
+    allKlines.sort((a, b) => a[0] - b[0]);
 
     await this.redisService.setJson(cacheKey, allKlines, this.KLINES_CACHE_TTL);
     return allKlines;
@@ -119,30 +123,39 @@ export class OkxService {
     }
 
     const allData: BinanceOpenInterest[] = [];
-    const instId = symbol.replace('USDT', '-USDT-SWAP');
+    const ccy = symbol.replace('USDT', '');
 
+    // OKX public open-interest is a single snapshot; rubik provides history.
     try {
       const response = await axios.get(
-        `${this.baseUrl}/api/v5/public/open-interest`,
+        `${this.baseUrl}/api/v5/rubik/stat/contracts/open-interest-volume`,
         {
           params: {
-            instType: 'SWAP',
-            instId,
+            ccy,
+            period: '5m',
           },
           headers: {
             'User-Agent': 'Mozilla/5.0',
           },
+          timeout: 15000,
         },
       );
 
-      const data = response.data?.data;
-      if (data) {
+      const data = response.data?.data as
+        | Array<[string, string, string]>
+        | undefined;
+      if (Array.isArray(data)) {
         for (const item of data) {
+          const timestamp = Number(item[0]);
+          if (timestamp < startTime || timestamp > endTime) {
+            continue;
+          }
+
           allData.push({
             symbol,
-            sumOpenInterest: item.oi,
-            sumOpenInterestValue: item.oiCcy,
-            timestamp: Number(item.ts),
+            sumOpenInterest: item[1],
+            sumOpenInterestValue: item[1],
+            timestamp,
           });
         }
       }
@@ -151,6 +164,8 @@ export class OkxService {
         `OKX open interest fetch failed for ${symbol}: ${error}`,
       );
     }
+
+    allData.sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
 
     await this.redisService.setJson(cacheKey, allData, this.OI_CACHE_TTL);
     return allData;
@@ -285,25 +300,86 @@ export class OkxService {
 
   private mapInterval(interval: string): string {
     const map: Record<string, string> = {
+      '1m': '1m',
+      '3m': '3m',
       '5m': '5m',
       '15m': '15m',
       '30m': '30m',
       '1h': '1H',
+      '2h': '2H',
       '4h': '4H',
+      '6h': '6H',
+      '12h': '12H',
       '1d': '1D',
+      '3d': '3D',
       '1w': '1W',
     };
     return map[interval] || interval;
   }
 
+  async getTickers(): Promise<
+    Array<{ symbol: string; lastPrice: string; volume24h: string }>
+  > {
+    const cacheKey = 'okx:tickers:swap';
+
+    const cached =
+      await this.redisService.getJson<
+        Array<{ symbol: string; lastPrice: string; volume24h: string }>
+      >(cacheKey);
+    if (cached && cached.length > 0) {
+      return cached;
+    }
+
+    try {
+      const response = await axios.get(`${this.baseUrl}/api/v5/market/tickers`, {
+        params: { instType: 'SWAP' },
+        headers: {
+          'User-Agent': 'Mozilla/5.0',
+        },
+        timeout: 15000,
+      });
+
+      const data = response.data?.data as
+        | Array<{
+            instId: string;
+            last: string;
+            vol24h?: string;
+            volCcy24h?: string;
+          }>
+        | undefined;
+      if (!Array.isArray(data)) return [];
+
+      const tickers = data
+        .filter((t) => String(t.instId).endsWith('-USDT-SWAP'))
+        .map((t) => ({
+          symbol: String(t.instId).replace('-USDT-SWAP', 'USDT'),
+          lastPrice: String(t.last ?? '0'),
+          volume24h: String(t.volCcy24h ?? t.vol24h ?? '0'),
+        }));
+
+      await this.redisService.setJson(cacheKey, tickers, 60);
+      return tickers;
+    } catch (error) {
+      this.logger.warn(`OKX tickers fetch failed: ${error}`);
+      return [];
+    }
+  }
+
   private getIntervalMs(interval: string): number {
     const map: Record<string, number> = {
+      '1m': 1 * 60 * 1000,
+      '3m': 3 * 60 * 1000,
       '5m': 5 * 60 * 1000,
       '15m': 15 * 60 * 1000,
       '30m': 30 * 60 * 1000,
       '1h': 60 * 60 * 1000,
+      '2h': 2 * 60 * 60 * 1000,
       '4h': 4 * 60 * 60 * 1000,
+      '6h': 6 * 60 * 60 * 1000,
+      '8h': 8 * 60 * 60 * 1000,
+      '12h': 12 * 60 * 60 * 1000,
       '1d': 24 * 60 * 60 * 1000,
+      '3d': 3 * 24 * 60 * 60 * 1000,
       '1w': 7 * 24 * 60 * 60 * 1000,
     };
     return map[interval] || 60 * 60 * 1000;

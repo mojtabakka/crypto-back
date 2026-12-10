@@ -33,4 +33,5 @@ export interface IchimokuCombinedScanParams {
   limit?: number;
   interval?: string;
   exchange?: string;
+  scanId?: string;
 }

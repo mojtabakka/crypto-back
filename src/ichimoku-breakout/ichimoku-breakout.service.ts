@@ -8,14 +8,25 @@ import type {
   IchimokuBreakoutSignal,
 } from './types/ichimoku-breakout.types';
 
-type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit';
+type SupportedExchange = 'binance' | 'bybit' | 'mexc' | 'toobit' | 'okx';
 
 const LOOKBACK_DAYS = 200;
 const MIN_CANDLES = 100;
 
 const INTERVAL_LOOKBACK_DAYS: Record<string, number> = {
-  '1d': 200,
+  '1m': 3,
+  '3m': 5,
+  '5m': 10,
+  '15m': 20,
+  '30m': 30,
+  '1h': 60,
+  '2h': 80,
   '4h': 100,
+  '6h': 120,
+  '8h': 140,
+  '12h': 160,
+  '1d': 200,
+  '3d': 250,
   '1w': 300,
 };
 
@@ -56,7 +67,7 @@ export class IchimokuBreakoutService {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
     } else {
-      symbols = await this.getStoredUsdtSymbols();
+      symbols = await this.getStoredUsdtSymbols(params.exchange);
     }
 
     const limit = params.limit ? Number(params.limit) : 0;
@@ -408,18 +419,7 @@ export class IchimokuBreakoutService {
     return avgVolume > 0 ? currentVolume / avgVolume : 1;
   }
 
-  private async getStoredUsdtSymbols(): Promise<string[]> {
-    const stored = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols: string[] = [];
-    for (const s of stored.symbols as FuturesSymbol[]) {
-      if (
-        s.quoteAsset === 'USDT' &&
-        s.status === 'TRADING' &&
-        s.contractType === 'PERPETUAL'
-      ) {
-        symbols.push(s.symbol);
-      }
-    }
-    return symbols;
+  private async getStoredUsdtSymbols(exchange?: string): Promise<string[]> {
+    return this.klineService.getUsdtSymbols(exchange);
   }
 }

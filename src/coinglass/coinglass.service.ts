@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { appConfig } from '../config/env';
 
 export interface CoinGlassSymbolData {
   symbol: string;
@@ -47,7 +48,7 @@ export class CoinGlassService {
   private readonly baseUrl = 'https://open-api.coinglass.com/api/pro/v1';
 
   constructor() {
-    this.apiKey = process.env.COINGLASS_API_KEY;
+    this.apiKey = appConfig.coinglass.apiKey;
   }
 
   private async fetch<T>(endpoint: string): Promise<T | null> {

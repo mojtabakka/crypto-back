@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { sleep } from 'src/common/utils/sleep';
 import { MarketSignalService } from 'src/market-signal/market-signal.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
+import { MultiExchangeKlineService } from 'src/exchange/multi-exchange-kline.service';
 import type { ExchangeName } from 'src/exchange/exchange.service';
 import type {
   FourFormulaScanParams,
@@ -20,6 +22,7 @@ export class FourFormulaScannerService {
   constructor(
     private readonly marketSignalService: MarketSignalService,
     private readonly futuresSymbolsService: FuturesSymbolsService,
+    private readonly klineService: MultiExchangeKlineService,
   ) {}
 
   async scan(
@@ -42,22 +45,7 @@ export class FourFormulaScannerService {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
     } else {
-      const stored = await this.futuresSymbolsService.getStoredSymbols();
-      symbols = (
-        stored.symbols as Array<{
-          symbol: string;
-          quoteAsset: string;
-          status: string;
-          contractType: string;
-        }>
-      )
-        .filter(
-          (s) =>
-            s.quoteAsset === 'USDT' &&
-            s.status === 'TRADING' &&
-            s.contractType === 'PERPETUAL',
-        )
-        .map((s) => s.symbol);
+      symbols = await this.klineService.getUsdtSymbols(exchange);
     }
 
     if (limit > 0) {
@@ -97,7 +85,7 @@ export class FourFormulaScannerService {
       }
 
       if (i + BATCH_SIZE < symbols.length) {
-        await this.sleep(BATCH_DELAY_MS);
+        await sleep(BATCH_DELAY_MS);
       }
     }
 
@@ -152,7 +140,4 @@ export class FourFormulaScannerService {
     }
   }
 
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
 }

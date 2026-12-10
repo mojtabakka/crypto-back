@@ -5,6 +5,7 @@ import { VolumeMarketCapModule } from 'src/volume-marketcap/volume-marketcap.mod
 import { NotificationModule } from 'src/notification/notification.module';
 import { IchimokuChikouPullbackService } from './ichimoku-chikou-pullback.service';
 import { IchimokuChikouPullbackController } from './ichimoku-chikou-pullback.controller';
+import { IchimokuChikouPullbackGateway } from './ichimoku-chikou-pullback.gateway';
 
 @Module({
   imports: [
@@ -13,8 +14,8 @@ import { IchimokuChikouPullbackController } from './ichimoku-chikou-pullback.con
     VolumeMarketCapModule,
     NotificationModule,
   ],
-  providers: [IchimokuChikouPullbackService],
+  providers: [IchimokuChikouPullbackService, IchimokuChikouPullbackGateway],
   controllers: [IchimokuChikouPullbackController],
-  exports: [IchimokuChikouPullbackService],
+  exports: [IchimokuChikouPullbackService, IchimokuChikouPullbackGateway],
 })
 export class IchimokuChikouPullbackModule {}

@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import axios from 'axios';
 
+import { sleep } from 'src/common/utils/sleep';
 import { NewListingEntity, ListingStatus } from './entities/new-listing.entity';
 import { NotificationGateway } from 'src/notification/notification.gateway';
 import { FuturesSymbolEntity } from 'src/futures-symbols/entities/futures-symbol.entity';
@@ -168,7 +169,7 @@ export class NewListingsService implements OnModuleInit {
       }
 
       if (i + batchSize < symbols.length) {
-        await this.delay(500);
+        await sleep(500);
       }
     }
 
@@ -216,10 +217,6 @@ export class NewListingsService implements OnModuleInit {
       .getRawMany<{ symbol: string }>();
 
     return symbols.map((s) => s.symbol);
-  }
-
-  private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   private isListingNews(title: string): boolean {

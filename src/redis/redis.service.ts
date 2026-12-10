@@ -5,6 +5,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { createClient, RedisClientType } from 'redis';
+import { appConfig } from '../config/env';
 
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
@@ -13,7 +14,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   private isConnected = false;
 
   async onModuleInit() {
-    const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
+    const redisUrl = appConfig.redis.url;
 
     try {
       this.client = createClient({

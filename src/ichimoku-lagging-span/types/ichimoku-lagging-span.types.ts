@@ -22,4 +22,5 @@ export interface IchimokuLaggingSpanScanParams {
   limit?: number;
   interval?: string;
   exchange?: string;
+  scanId?: string;
 }

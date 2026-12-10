@@ -189,7 +189,7 @@ export class BybitService {
             symbol,
             sumOpenInterest: item.openInterest,
             sumOpenInterestValue: '0',
-            timestamp: item.time,
+            timestamp: Number(item.timestamp ?? item.time),
           });
         }
 
@@ -358,11 +358,16 @@ export class BybitService {
 
   private mapInterval(interval: string): string {
     const map: Record<string, string> = {
+      '1m': '1',
+      '3m': '3',
       '5m': '5',
       '15m': '15',
       '30m': '30',
       '1h': '60',
+      '2h': '120',
       '4h': '240',
+      '6h': '360',
+      '12h': '720',
       '1d': 'D',
       '1w': 'W',
     };
@@ -371,12 +376,19 @@ export class BybitService {
 
   private getIntervalMs(interval: string): number {
     const map: Record<string, number> = {
+      '1m': 1 * 60 * 1000,
+      '3m': 3 * 60 * 1000,
       '5m': 5 * 60 * 1000,
       '15m': 15 * 60 * 1000,
       '30m': 30 * 60 * 1000,
       '1h': 60 * 60 * 1000,
+      '2h': 2 * 60 * 60 * 1000,
       '4h': 4 * 60 * 60 * 1000,
+      '6h': 6 * 60 * 60 * 1000,
+      '8h': 8 * 60 * 60 * 1000,
+      '12h': 12 * 60 * 60 * 1000,
       '1d': 24 * 60 * 60 * 1000,
+      '3d': 3 * 24 * 60 * 60 * 1000,
       '1w': 7 * 24 * 60 * 60 * 1000,
     };
     return map[interval] || 60 * 60 * 1000;

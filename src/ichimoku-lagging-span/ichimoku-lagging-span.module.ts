@@ -3,11 +3,12 @@ import { MultiExchangeKlineModule } from 'src/exchange/multi-exchange-kline.modu
 import { FuturesSymbolsModule } from 'src/futures-symbols/futures-symbols.module';
 import { IchimokuLaggingSpanService } from './ichimoku-lagging-span.service';
 import { IchimokuLaggingSpanController } from './ichimoku-lagging-span.controller';
+import { IchimokuLaggingSpanGateway } from './ichimoku-lagging-span.gateway';
 
 @Module({
   imports: [MultiExchangeKlineModule, FuturesSymbolsModule],
-  providers: [IchimokuLaggingSpanService],
+  providers: [IchimokuLaggingSpanService, IchimokuLaggingSpanGateway],
   controllers: [IchimokuLaggingSpanController],
-  exports: [IchimokuLaggingSpanService],
+  exports: [IchimokuLaggingSpanService, IchimokuLaggingSpanGateway],
 })
 export class IchimokuLaggingSpanModule {}

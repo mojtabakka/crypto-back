@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
+import { calculateSMA } from 'src/common/utils/indicators';
 import { MarketScannerService } from 'src/market-scanner/market-scanner.service';
 import { MarketSignalService } from 'src/market-signal/market-signal.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
@@ -89,12 +90,11 @@ export class LongShortSignalService implements OnModuleInit {
           .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
           .map((s) => s.symbol);
       } else {
-        // For non-binance exchanges, reuse Binance's symbol list as a proxy
-        // (major USDT perps exist on all three exchanges).
-        const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-        symbols = symbolsData.symbols
-          .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-          .map((s) => s.symbol);
+        const tickers = await this.exchangeService.getTickers(exchange);
+        symbols = tickers
+          .filter((t) => t.symbol.endsWith('USDT'))
+          .sort((a, b) => Number(b.volume24h || 0) - Number(a.volume24h || 0))
+          .map((t) => t.symbol);
       }
 
       this.logger.log(
@@ -221,7 +221,7 @@ export class LongShortSignalService implements OnModuleInit {
     );
 
     const closes = klines.map((k) => parseFloat(k[4]));
-    const sma50 = this.calculateSMA(closes, 50);
+    const sma50 = calculateSMA(closes, 50);
     const currentPrice = closes[closes.length - 1];
     const priceVsSma50 = sma50 ? ((currentPrice - sma50) / sma50) * 100 : null;
 
@@ -231,12 +231,6 @@ export class LongShortSignalService implements OnModuleInit {
     }
 
     return { sma50, priceVsSma50, maSignal };
-  }
-
-  private calculateSMA(prices: number[], period: number): number | null {
-    if (prices.length < period) return null;
-    const slice = prices.slice(-period);
-    return slice.reduce((sum, p) => sum + p, 0) / period;
   }
 
   async getLatestSignals(exchange: ExchangeName = 'binance'): Promise<{

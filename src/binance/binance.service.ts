@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import axios from 'axios';
 
+import { sleep } from 'src/common/utils/sleep';
+
 import { BinanceKline } from 'src/market/dto/binance-kline.type';
 
 import { BinanceFundingRate } from 'src/market/types/binance-funding-rate.type';
@@ -63,7 +65,7 @@ export class BinanceService {
       const timeSinceLastRequest = now - this.lastRequestTime;
 
       if (timeSinceLastRequest < this.REQUEST_INTERVAL_MS) {
-        await this.sleep(this.REQUEST_INTERVAL_MS - timeSinceLastRequest);
+        await sleep(this.REQUEST_INTERVAL_MS - timeSinceLastRequest);
       }
 
       const item = this.requestQueue.shift();
@@ -79,10 +81,6 @@ export class BinanceService {
     }
 
     this.isProcessingQueue = false;
-  }
-
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   // ========================================

@@ -4,13 +4,30 @@ import { BinanceService } from 'src/binance/binance.service';
 import { OkxService } from 'src/okx/okx.service';
 import { BybitService } from 'src/bybit/bybit.service';
 import { MexcService } from 'src/mexc/mexc.service';
+import { ToobitService } from 'src/toobit/toobit.service';
+import { OurbitService } from 'src/ourbit/ourbit.service';
+import { LbankService } from 'src/lbank/lbank.service';
 import { KlineService } from 'src/kline/kline.service';
 import { BinanceKline } from 'src/market/dto/binance-kline.type';
 import { BinanceFundingRate } from 'src/market/types/binance-funding-rate.type';
 import { BinanceLiquidationOrder } from 'src/market/types/binance-liquidation.type';
 import { BinanceOpenInterest } from 'src/market/types/binance-open-interest.type';
 
-export type ExchangeName = 'binance' | 'okx' | 'bybit' | 'mexc' | 'mex';
+export type ExchangeName =
+  | 'binance'
+  | 'okx'
+  | 'bybit'
+  | 'mexc'
+  | 'mex'
+  | 'toobit'
+  | 'ourbit'
+  | 'lbank';
+
+export interface ExchangeTicker {
+  symbol: string;
+  lastPrice: string;
+  volume24h: string;
+}
 
 @Injectable()
 export class ExchangeService {
@@ -21,6 +38,9 @@ export class ExchangeService {
     private readonly okxService: OkxService,
     private readonly bybitService: BybitService,
     private readonly mexcService: MexcService,
+    private readonly toobitService: ToobitService,
+    private readonly ourbitService: OurbitService,
+    private readonly lbankService: LbankService,
     private readonly klineService: KlineService,
   ) {}
 
@@ -33,8 +53,42 @@ export class ExchangeService {
       case 'mexc':
       case 'mex':
         return this.mexcService;
+      case 'toobit':
+        return this.toobitService;
+      case 'ourbit':
+        return this.ourbitService;
+      case 'lbank':
+        return this.lbankService;
       default:
         return this.binanceService;
+    }
+  }
+
+  async getTickers(
+    exchange: ExchangeName = 'binance',
+  ): Promise<ExchangeTicker[]> {
+    switch (exchange) {
+      case 'okx':
+        return this.okxService.getTickers();
+      case 'bybit':
+        return this.bybitService.getTickers();
+      case 'mexc':
+      case 'mex':
+        return this.mexcService.getTickers();
+      case 'toobit':
+        return this.toobitService.getTickers();
+      case 'ourbit':
+        return this.ourbitService.getTickers();
+      case 'lbank':
+        return this.lbankService.getTickers();
+      default: {
+        const tickers = await this.binanceService.getTickers();
+        return tickers.map((t) => ({
+          symbol: t.symbol,
+          lastPrice: t.lastPrice,
+          volume24h: t.volume,
+        }));
+      }
     }
   }
 

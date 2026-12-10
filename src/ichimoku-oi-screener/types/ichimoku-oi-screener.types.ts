@@ -57,6 +57,7 @@ export interface IchimokuOIScanParams {
   interval?: string;
   exchange?: string;
   direction?: ScanDirection;
+  scanId?: string;
 }
 
 export type StreamMessageType = 'match' | 'progress' | 'complete' | 'error';

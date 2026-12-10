@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
+import { databaseConfig } from './config/database.config';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { MarketModule } from './market/market.module';
@@ -30,40 +31,22 @@ import { IchimokuCombinedModule } from './ichimoku-combined/ichimoku-combined.mo
 import { IchimokuCombinedSchedulerModule } from './ichimoku-combined-scheduler/ichimoku-combined-scheduler.module';
 import { IchimokuBaseConversionModule } from './ichimoku-base-conversion/ichimoku-base-conversion.module';
 import { IchimokuChikouPullbackModule } from './ichimoku-chikou-pullback/ichimoku-chikou-pullback.module';
+import { IchimokuCloudPullbackModule } from './ichimoku-cloud-pullback/ichimoku-cloud-pullback.module';
+import { IchimokuHighConfidenceModule } from './ichimoku-high-confidence/ichimoku-high-confidence.module';
 import { IchimokuOiScreenerModule } from './ichimoku-oi-screener/ichimoku-oi-screener.module';
 import { IchimokuCloudBottomTouchModule } from './ichimoku-cloud-bottom-touch/ichimoku-cloud-bottom-touch.module';
 import { IchimokuBreakoutModule } from './ichimoku-breakout/ichimoku-breakout.module';
 import { IchimokuBullishScanModule } from './ichimoku-bullish-scan/ichimoku-bullish-scan.module';
+import { IchimokuBullishBreakoutModule } from './ichimoku-bullish-breakout/ichimoku-bullish-breakout.module';
 import { IchimokuTkCrossModule } from './ichimoku-tk-cross/ichimoku-tk-cross.module';
 import { FourFormulaScannerModule } from './four-formula-scanner/four-formula-scanner.module';
-import { SymbolOiMonitorModule } from './symbol-oi-monitor/symbol-oi-monitor.module';
 import { SymbolOiLiveMonitorModule } from './symbol-oi-live-monitor/symbol-oi-live-monitor.module';
 import { FundingRateScreenerModule } from './funding-rate-screener/funding-rate-screener.module';
 import { IchimokuLaggingScreenerModule } from './ichimoku-lagging-screener/ichimoku-lagging-screener.module';
-import { NewListingEntity } from './new-listings/entities/new-listing.entity';
-import { FuturesSymbolEntity } from './futures-symbols/entities/futures-symbol.entity';
-import { WatchlistEntity } from './watchlist/entities/watchlist.entity';
-import { KlineEntity } from './kline/entities/kline.entity';
-import { VolumeProfileEntity } from './volume-profile/entities/volume-profile.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forRoot({
-      type: 'mysql',
-      host: process.env.DB_HOST || 'localhost',
-      port: parseInt(process.env.DB_PORT || '3306', 10),
-      username: process.env.DB_USER || 'root',
-      password: process.env.DB_PASSWORD || '',
-      database: process.env.DB_NAME || 'crypto_volume',
-      entities: [
-        FuturesSymbolEntity,
-        WatchlistEntity,
-        KlineEntity,
-        VolumeProfileEntity,
-        NewListingEntity,
-      ],
-      synchronize: true,
-    }),
+    TypeOrmModule.forRoot(databaseConfig),
     ScheduleModule.forRoot(),
     RedisModule,
     MarketModule,
@@ -92,8 +75,9 @@ import { VolumeProfileEntity } from './volume-profile/entities/volume-profile.en
     IchimokuCombinedSchedulerModule,
     IchimokuBaseConversionModule,
     IchimokuChikouPullbackModule,
+    IchimokuCloudPullbackModule,
+    IchimokuHighConfidenceModule,
     IchimokuOiScreenerModule,
-    SymbolOiMonitorModule,
     SymbolOiLiveMonitorModule,
     FundingRateScreenerModule,
     IchimokuLaggingScreenerModule,
@@ -102,6 +86,7 @@ import { VolumeProfileEntity } from './volume-profile/entities/volume-profile.en
     IchimokuTkCrossModule,
     FourFormulaScannerModule,
     IchimokuBullishScanModule,
+    IchimokuBullishBreakoutModule,
   ],
   controllers: [AppController],
   providers: [AppService],

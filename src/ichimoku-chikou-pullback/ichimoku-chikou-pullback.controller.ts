@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Post, Query } from '@nestjs/common';
 import { IchimokuChikouPullbackService } from './ichimoku-chikou-pullback.service';
 import type { IchimokuChikouPullbackScanResult } from './types/ichimoku-chikou-pullback.types';
 
@@ -12,13 +12,20 @@ export class IchimokuChikouPullbackController {
     @Query('limit') limit?: string,
     @Query('interval') interval?: string,
     @Query('exchange') exchange?: string,
+    @Query('scanId') scanId?: string,
   ): Promise<IchimokuChikouPullbackScanResult> {
     return this.scanner.scan({
       symbols,
       limit: limit ? Number(limit) : undefined,
       interval,
       exchange,
+      scanId,
     });
+  }
+
+  @Post('cancel')
+  cancel(@Query('scanId') scanId: string) {
+    return this.scanner.cancel(scanId);
   }
 
   @Get('send-to-telegram')

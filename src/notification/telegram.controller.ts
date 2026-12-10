@@ -1,6 +1,7 @@
 import { Controller, Get, Post, Query, Body } from '@nestjs/common';
 import { TelegramService } from './telegram.service';
 import { IchimokuCombinedSchedulerService } from '../ichimoku-combined-scheduler/ichimoku-combined-scheduler.service';
+import { appConfig } from '../config/env';
 
 interface TelegramUpdate {
   update_id?: number;
@@ -28,7 +29,7 @@ export class TelegramController {
 
   @Get('test')
   async test(@Query('chatId') chatId?: string): Promise<{ ok: boolean }> {
-    const target = chatId || process.env.TELEGRAM_CHAT_ID || '';
+    const target = chatId || appConfig.telegram.chatId;
     const success = await this.telegram.sendMessage(
       target,
       '<b>✅ Telegram Test</b>\nاتصال به بات تلگرام برقرار شد.',
@@ -53,7 +54,7 @@ export class TelegramController {
 
   @Post('set-webhook')
   async setWebhook(@Query('url') url?: string): Promise<{ ok: boolean }> {
-    const targetUrl = url || process.env.TELEGRAM_WEBHOOK_URL;
+    const targetUrl = url || appConfig.telegram.webhookUrl;
     if (!targetUrl) {
       return { ok: false };
     }

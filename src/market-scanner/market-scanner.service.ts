@@ -1,7 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
+import {
+  calculateEMA,
+  calculateEMASeries,
+  calculateSMA,
+} from 'src/common/utils/indicators';
 import { MarketSignalService } from 'src/market-signal/market-signal.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
 import { ExchangeService } from 'src/exchange/exchange.service';
+import type { ExchangeName } from 'src/exchange/exchange.service';
+import { MarketScannerGateway } from './market-scanner.gateway';
 import { NotificationGateway } from 'src/notification/notification.gateway';
 
 export interface SymbolSignal {
@@ -67,45 +74,42 @@ export interface PullbackResult {
 @Injectable()
 export class MarketScannerService {
   private readonly logger = new Logger(MarketScannerService.name);
+  private readonly cancelledScans = new Set<string>();
 
   constructor(
     private readonly marketSignalService: MarketSignalService,
     private readonly futuresSymbolsService: FuturesSymbolsService,
     private readonly exchangeService: ExchangeService,
     private readonly notificationGateway: NotificationGateway,
+    private readonly gateway: MarketScannerGateway,
   ) {}
 
-  private calculateSMA(prices: number[], period: number): number | null {
-    if (prices.length < period) return null;
-    const slice = prices.slice(-period);
-    return slice.reduce((sum, p) => sum + p, 0) / period;
+  cancel(scanId: string): { cancelled: boolean; scanId: string } {
+    this.cancelledScans.add(scanId);
+    setTimeout(() => this.cancelledScans.delete(scanId), 60000);
+    return { cancelled: true, scanId };
   }
 
-  private calculateEMA(prices: number[], period: number): number | null {
-    if (prices.length < period) return null;
-    const multiplier = 2 / (period + 1);
-    let ema = prices.slice(0, period).reduce((sum, p) => sum + p, 0) / period;
-    for (let i = period; i < prices.length; i++) {
-      ema = (prices[i] - ema) * multiplier + ema;
-    }
-    return ema;
+  private generateScanId(): string {
+    return `ema-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
-  private calculateEMASeries(
-    prices: number[],
-    period: number,
-  ): (number | null)[] {
-    if (prices.length < period) return prices.map(() => null);
-    const multiplier = 2 / (period + 1);
-    const series: (number | null)[] = [];
-    let ema = prices.slice(0, period).reduce((sum, p) => sum + p, 0) / period;
-    for (let i = 0; i < period - 1; i++) series.push(null);
-    series.push(ema);
-    for (let i = period; i < prices.length; i++) {
-      ema = (prices[i] - ema) * multiplier + ema;
-      series.push(ema);
+  private async getScanSymbols(
+    exchange: ExchangeName = 'binance',
+  ): Promise<string[]> {
+    if (exchange !== 'binance') {
+      const tickers = await this.exchangeService.getTickers(exchange);
+      const symbols = tickers
+        .filter((t) => t.symbol.endsWith('USDT'))
+        .sort((a, b) => Number(b.volume24h || 0) - Number(a.volume24h || 0))
+        .map((t) => t.symbol);
+      return [...new Set(symbols)];
     }
-    return series;
+
+    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
+    return symbolsData.symbols
+      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
+      .map((s) => s.symbol);
   }
 
   private detectPullback(
@@ -266,7 +270,10 @@ export class MarketScannerService {
     }
   }
 
-  private async getMovingAverages(symbol: string): Promise<{
+  private async getMovingAverages(
+    symbol: string,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     sma9: number | null;
     sma21: number | null;
     sma50: number | null;
@@ -281,6 +288,8 @@ export class MarketScannerService {
         '1d',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
       if (klines.length < 9) {
@@ -296,9 +305,9 @@ export class MarketScannerService {
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
 
-      const sma9 = this.calculateSMA(closePrices, 9);
-      const sma21 = this.calculateSMA(closePrices, 21);
-      const sma50 = this.calculateSMA(closePrices, 50);
+      const sma9 = calculateSMA(closePrices, 9);
+      const sma21 = calculateSMA(closePrices, 21);
+      const sma50 = calculateSMA(closePrices, 50);
 
       let maSignal: 'ABOVE' | 'BELOW' | 'NEUTRAL' = 'NEUTRAL';
       if (sma50) {
@@ -321,7 +330,11 @@ export class MarketScannerService {
     }
   }
 
-  private async getPullbackData(symbol: string): Promise<{
+  private async getPullbackData(
+    symbol: string,
+    emaPeriod = 50,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     maPullback: 'BULLISH_PULLBACK' | 'BEARISH_PULLBACK' | null;
     maPullbackTouches: number;
     priceVsEma50: number | null;
@@ -336,9 +349,11 @@ export class MarketScannerService {
         '1d',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
-      if (klines.length < 50) {
+      if (klines.length < emaPeriod) {
         return {
           maPullback: null,
           maPullbackTouches: 0,
@@ -350,8 +365,8 @@ export class MarketScannerService {
 
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
-      const ema50 = this.calculateEMA(closePrices, 50);
-      const ema50Series = this.calculateEMASeries(closePrices, 50);
+      const ema50 = calculateEMA(closePrices, emaPeriod);
+      const ema50Series = calculateEMASeries(closePrices, emaPeriod);
 
       const priceVsEma50 = ema50
         ? ((currentPrice - ema50) / ema50) * 100
@@ -376,7 +391,11 @@ export class MarketScannerService {
     }
   }
 
-  private async getReapproachData(symbol: string): Promise<{
+  private async getReapproachData(
+    symbol: string,
+    emaPeriod = 50,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     maReapproach: 'BULLISH_REAPPROACH' | 'BEARISH_REAPPROACH' | null;
     breakoutDay: number | null;
     currentDistance: number | null;
@@ -392,9 +411,11 @@ export class MarketScannerService {
         '1d',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
-      if (klines.length < 50) {
+      if (klines.length < emaPeriod) {
         return {
           maReapproach: null,
           breakoutDay: null,
@@ -407,8 +428,8 @@ export class MarketScannerService {
 
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
-      const ema50 = this.calculateEMA(closePrices, 50);
-      const ema50Series = this.calculateEMASeries(closePrices, 50);
+      const ema50 = calculateEMA(closePrices, emaPeriod);
+      const ema50Series = calculateEMASeries(closePrices, emaPeriod);
 
       const priceVsEma50 = ema50
         ? ((currentPrice - ema50) / ema50) * 100
@@ -435,7 +456,10 @@ export class MarketScannerService {
     }
   }
 
-  private async getWeeklyAboveEma50(symbol: string): Promise<{
+  private async getWeeklyAboveEma50(
+    symbol: string,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     aboveEma50: boolean;
     priceVsEma50: number | null;
     currentPrice: number;
@@ -449,6 +473,8 @@ export class MarketScannerService {
         '1w',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
       if (klines.length < 50) {
@@ -462,7 +488,7 @@ export class MarketScannerService {
 
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
-      const ema50 = this.calculateEMA(closePrices, 50);
+      const ema50 = calculateEMA(closePrices, 50);
 
       if (!ema50) {
         return {
@@ -487,14 +513,12 @@ export class MarketScannerService {
     }
   }
 
-  async scanMarket(limit = 20): Promise<ScannerResult> {
+  async scanMarket(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<ScannerResult> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting full market scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(`Scanning ${symbols.length} symbols...`);
 
@@ -503,17 +527,22 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getMovingAverages(symbol),
+            this.getMovingAverages(symbol, exchange),
           ])
             .then(([analysis, mas]) => {
               const tf1h = analysis.timeframes.find(
@@ -534,24 +563,40 @@ export class MarketScannerService {
                 maSignal: mas.maSignal,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) allResults.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: allResults.length,
+        filtered: processedCount - allResults.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${allResults.length}`,
+      });
     }
 
     const longs = allResults
       .filter((r) => r.signal === 'LONG' || r.signal === 'STRONG_LONG')
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const shorts = allResults
       .filter((r) => r.signal === 'SHORT' || r.signal === 'STRONG_SHORT')
       .sort((a, b) => a.score - b.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const allRanked = [...allResults].sort((a, b) => b.score - a.score);
 
@@ -570,14 +615,12 @@ export class MarketScannerService {
     };
   }
 
-  async scanForPullbacks(limit = 20): Promise<PullbackResult> {
+  async scanForPullbacks(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<PullbackResult> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting pullback scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(`Scanning ${symbols.length} symbols for pullbacks...`);
 
@@ -590,14 +633,18 @@ export class MarketScannerService {
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getPullbackData(symbol),
+            this.getPullbackData(symbol, emaPeriod, exchange),
           ])
             .then(([analysis, pullback]) => {
               if (!pullback.maPullback) return null;
@@ -617,8 +664,8 @@ export class MarketScannerService {
                 ema50: pullback.ema50,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
@@ -626,23 +673,32 @@ export class MarketScannerService {
       }
 
       processedCount += batch.length;
-      this.notificationGateway.sendScanProgress({
-        current: processedCount,
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
         total: symbols.length,
-        symbol: batch[batch.length - 1],
-        scanType: 'pullbacks',
+        matches: allPullbacks.length,
+        filtered: processedCount - allPullbacks.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${allPullbacks.length}`,
       });
     }
 
     const longs = allPullbacks
       .filter((r) => r.maPullback === 'BULLISH_PULLBACK')
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const shorts = allPullbacks
       .filter((r) => r.maPullback === 'BEARISH_PULLBACK')
       .sort((a, b) => a.score - b.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const all = [...allPullbacks].sort((a, b) => b.score - a.score);
 
@@ -661,7 +717,7 @@ export class MarketScannerService {
     };
   }
 
-  async scanForReapproach(limit = 20): Promise<{
+  async scanForReapproach(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<{
     longs: ReapproachSignal[];
     shorts: ReapproachSignal[];
     all: ReapproachSignal[];
@@ -670,12 +726,10 @@ export class MarketScannerService {
     timestamp: string;
   }> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting reapproach scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(`Scanning ${symbols.length} symbols for reapproach...`);
 
@@ -684,17 +738,22 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getReapproachData(symbol),
+            this.getReapproachData(symbol, emaPeriod, exchange),
           ])
             .then(([analysis, reapproach]) => {
               if (!reapproach.maReapproach) return null;
@@ -715,24 +774,40 @@ export class MarketScannerService {
                 ema50: reapproach.ema50,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) allReapproach.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: allReapproach.length,
+        filtered: processedCount - allReapproach.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${allReapproach.length}`,
+      });
     }
 
     const longs = allReapproach
       .filter((r) => r.maReapproach === 'BULLISH_REAPPROACH')
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const shorts = allReapproach
       .filter((r) => r.maReapproach === 'BEARISH_REAPPROACH')
       .sort((a, b) => a.score - b.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const all = [...allReapproach].sort((a, b) => b.score - a.score);
 
@@ -751,7 +826,11 @@ export class MarketScannerService {
     };
   }
 
-  private async getPullbackDataWeekly(symbol: string): Promise<{
+  private async getPullbackDataWeekly(
+    symbol: string,
+    emaPeriod = 50,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     maPullback: 'BULLISH_PULLBACK' | 'BEARISH_PULLBACK' | null;
     maPullbackTouches: number;
     priceVsEma50: number | null;
@@ -766,9 +845,11 @@ export class MarketScannerService {
         '1w',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
-      if (klines.length < 50) {
+      if (klines.length < emaPeriod) {
         return {
           maPullback: null,
           maPullbackTouches: 0,
@@ -780,8 +861,8 @@ export class MarketScannerService {
 
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
-      const ema50 = this.calculateEMA(closePrices, 50);
-      const ema50Series = this.calculateEMASeries(closePrices, 50);
+      const ema50 = calculateEMA(closePrices, emaPeriod);
+      const ema50Series = calculateEMASeries(closePrices, emaPeriod);
 
       const priceVsEma50 = ema50
         ? ((currentPrice - ema50) / ema50) * 100
@@ -806,7 +887,11 @@ export class MarketScannerService {
     }
   }
 
-  private async getReapproachDataWeekly(symbol: string): Promise<{
+  private async getReapproachDataWeekly(
+    symbol: string,
+    emaPeriod = 50,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     maReapproach: 'BULLISH_REAPPROACH' | 'BEARISH_REAPPROACH' | null;
     breakoutDay: number | null;
     currentDistance: number | null;
@@ -822,9 +907,11 @@ export class MarketScannerService {
         '1w',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
-      if (klines.length < 50) {
+      if (klines.length < emaPeriod) {
         return {
           maReapproach: null,
           breakoutDay: null,
@@ -837,8 +924,8 @@ export class MarketScannerService {
 
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
-      const ema50 = this.calculateEMA(closePrices, 50);
-      const ema50Series = this.calculateEMASeries(closePrices, 50);
+      const ema50 = calculateEMA(closePrices, emaPeriod);
+      const ema50Series = calculateEMASeries(closePrices, emaPeriod);
 
       const priceVsEma50 = ema50
         ? ((currentPrice - ema50) / ema50) * 100
@@ -865,7 +952,11 @@ export class MarketScannerService {
     }
   }
 
-  private async getPullbackData4h(symbol: string): Promise<{
+  private async getPullbackData4h(
+    symbol: string,
+    emaPeriod = 50,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     maPullback: 'BULLISH_PULLBACK' | 'BEARISH_PULLBACK' | null;
     maPullbackTouches: number;
     priceVsEma50: number | null;
@@ -880,9 +971,11 @@ export class MarketScannerService {
         '4h',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
-      if (klines.length < 50) {
+      if (klines.length < emaPeriod) {
         return {
           maPullback: null,
           maPullbackTouches: 0,
@@ -894,8 +987,8 @@ export class MarketScannerService {
 
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
-      const ema50 = this.calculateEMA(closePrices, 50);
-      const ema50Series = this.calculateEMASeries(closePrices, 50);
+      const ema50 = calculateEMA(closePrices, emaPeriod);
+      const ema50Series = calculateEMASeries(closePrices, emaPeriod);
 
       const priceVsEma50 = ema50
         ? ((currentPrice - ema50) / ema50) * 100
@@ -980,14 +1073,12 @@ export class MarketScannerService {
     return { maPullback: null, maPullbackTouches: touchCount };
   }
 
-  async scanForPullbacks4h(limit = 20): Promise<PullbackResult> {
+  async scanForPullbacks4h(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<PullbackResult> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting 4h pullback scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(`Scanning ${symbols.length} symbols for 4h pullbacks...`);
 
@@ -996,17 +1087,22 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getPullbackData4h(symbol),
+            this.getPullbackData4h(symbol, emaPeriod, exchange),
           ])
             .then(([analysis, pullback]) => {
               if (!pullback.maPullback) return null;
@@ -1026,24 +1122,40 @@ export class MarketScannerService {
                 ema50: pullback.ema50,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) allPullbacks.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: allPullbacks.length,
+        filtered: processedCount - allPullbacks.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${allPullbacks.length}`,
+      });
     }
 
     const longs = allPullbacks
       .filter((r) => r.maPullback === 'BULLISH_PULLBACK')
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const shorts = allPullbacks
       .filter((r) => r.maPullback === 'BEARISH_PULLBACK')
       .sort((a, b) => a.score - b.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const all = [...allPullbacks].sort((a, b) => b.score - a.score);
 
@@ -1062,7 +1174,11 @@ export class MarketScannerService {
     };
   }
 
-  private async getReapproachData4h(symbol: string): Promise<{
+  private async getReapproachData4h(
+    symbol: string,
+    emaPeriod = 50,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     maReapproach: 'BULLISH_REAPPROACH' | 'BEARISH_REAPPROACH' | null;
     breakoutDay: number | null;
     currentDistance: number | null;
@@ -1078,9 +1194,11 @@ export class MarketScannerService {
         '4h',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
-      if (klines.length < 50) {
+      if (klines.length < emaPeriod) {
         return {
           maReapproach: null,
           breakoutDay: null,
@@ -1093,8 +1211,8 @@ export class MarketScannerService {
 
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
-      const ema50 = this.calculateEMA(closePrices, 50);
-      const ema50Series = this.calculateEMASeries(closePrices, 50);
+      const ema50 = calculateEMA(closePrices, emaPeriod);
+      const ema50Series = calculateEMASeries(closePrices, emaPeriod);
 
       const priceVsEma50 = ema50
         ? ((currentPrice - ema50) / ema50) * 100
@@ -1196,7 +1314,7 @@ export class MarketScannerService {
     return { maReapproach: null, breakoutDay: null, currentDistance: null };
   }
 
-  async scanForReapproach4h(limit = 20): Promise<{
+  async scanForReapproach4h(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<{
     longs: ReapproachSignal[];
     shorts: ReapproachSignal[];
     all: ReapproachSignal[];
@@ -1205,12 +1323,10 @@ export class MarketScannerService {
     timestamp: string;
   }> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting 4h reapproach scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(`Scanning ${symbols.length} symbols for 4h reapproach...`);
 
@@ -1219,17 +1335,22 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getReapproachData4h(symbol),
+            this.getReapproachData4h(symbol, emaPeriod, exchange),
           ])
             .then(([analysis, reapproach]) => {
               if (!reapproach.maReapproach) return null;
@@ -1250,23 +1371,39 @@ export class MarketScannerService {
                 ema50: reapproach.ema50,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) allReapproach.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: allReapproach.length,
+        filtered: processedCount - allReapproach.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${allReapproach.length}`,
+      });
     }
 
     const longs = allReapproach
       .filter((r) => r.maReapproach === 'BULLISH_REAPPROACH')
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
     const shorts = allReapproach
       .filter((r) => r.maReapproach === 'BEARISH_REAPPROACH')
       .sort((a, b) => a.score - b.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
     const all = [...allReapproach].sort((a, b) => b.score - a.score);
 
     const duration = Date.now() - startTime;
@@ -1284,14 +1421,12 @@ export class MarketScannerService {
     };
   }
 
-  async scanForPullbacksWeekly(limit = 20): Promise<PullbackResult> {
+  async scanForPullbacksWeekly(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<PullbackResult> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting weekly pullback scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(
       `Scanning \${symbols.length} symbols for weekly pullbacks...`,
@@ -1302,17 +1437,22 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getPullbackDataWeekly(symbol),
+            this.getPullbackDataWeekly(symbol, emaPeriod, exchange),
           ])
             .then(([analysis, pullback]) => {
               if (!pullback.maPullback) return null;
@@ -1332,23 +1472,39 @@ export class MarketScannerService {
                 ema50: pullback.ema50,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) allPullbacks.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: allPullbacks.length,
+        filtered: processedCount - allPullbacks.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${allPullbacks.length}`,
+      });
     }
 
     const longs = allPullbacks
       .filter((r) => r.maPullback === 'BULLISH_PULLBACK')
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
     const shorts = allPullbacks
       .filter((r) => r.maPullback === 'BEARISH_PULLBACK')
       .sort((a, b) => a.score - b.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
     const all = [...allPullbacks].sort((a, b) => b.score - a.score);
 
     const duration = Date.now() - startTime;
@@ -1366,7 +1522,7 @@ export class MarketScannerService {
     };
   }
 
-  async scanForReapproachWeekly(limit = 20): Promise<{
+  async scanForReapproachWeekly(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<{
     longs: ReapproachSignal[];
     shorts: ReapproachSignal[];
     all: ReapproachSignal[];
@@ -1375,29 +1531,32 @@ export class MarketScannerService {
     timestamp: string;
   }> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting weekly reapproach scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     const endTime = Date.now();
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const allReapproach: ReapproachSignal[] = [];
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getReapproachDataWeekly(symbol),
+            this.getReapproachDataWeekly(symbol, emaPeriod, exchange),
           ])
             .then(([analysis, reapproach]) => {
               if (!reapproach.maReapproach) return null;
@@ -1418,23 +1577,39 @@ export class MarketScannerService {
                 ema50: reapproach.ema50,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) allReapproach.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: allReapproach.length,
+        filtered: processedCount - allReapproach.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${allReapproach.length}`,
+      });
     }
 
     const longs = allReapproach
       .filter((r) => r.maReapproach === 'BULLISH_REAPPROACH')
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
     const shorts = allReapproach
       .filter((r) => r.maReapproach === 'BEARISH_REAPPROACH')
       .sort((a, b) => a.score - b.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
     const all = [...allReapproach].sort((a, b) => b.score - a.score);
 
     const duration = Date.now() - startTime;
@@ -1452,7 +1627,7 @@ export class MarketScannerService {
     };
   }
 
-  async scanForWeeklyAboveEma50(limit = 30): Promise<{
+  async scanForWeeklyAboveEma50(limit = 30, exchange: ExchangeName = 'binance', scanIdParam?: string): Promise<{
     symbols: Array<{
       symbol: string;
       priceVsEma50: number | null;
@@ -1464,12 +1639,10 @@ export class MarketScannerService {
     timestamp: string;
   }> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting weekly above EMA50 scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(
       `Scanning ${symbols.length} symbols for weekly above EMA50...`,
@@ -1485,11 +1658,15 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 10;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          this.getWeeklyAboveEma50(symbol)
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return this.getWeeklyAboveEma50(symbol, exchange)
             .then((data) => {
               if (!data.aboveEma50) return null;
               return {
@@ -1499,13 +1676,29 @@ export class MarketScannerService {
                 ema50: data.ema50,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) results.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: results.length,
+        filtered: processedCount - results.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${results.length}`,
+      });
     }
 
     results.sort((a, b) => (b.priceVsEma50 ?? 0) - (a.priceVsEma50 ?? 0));
@@ -1516,14 +1709,14 @@ export class MarketScannerService {
     );
 
     return {
-      symbols: results.slice(0, limit),
+      symbols: results.slice(0, limit > 0 ? limit : 1000000),
       scanned: symbols.length,
       duration,
       timestamp: new Date().toISOString(),
     };
   }
 
-  async scanForDailyAboveEma50WithLong(limit = 20): Promise<{
+  async scanForDailyAboveEma50WithLong(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<{
     symbols: Array<{
       symbol: string;
       priceVsEma50: number | null;
@@ -1541,12 +1734,10 @@ export class MarketScannerService {
     timestamp: string;
   }> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting daily above EMA50 with long conditions scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(
       `Scanning ${symbols.length} symbols for daily above EMA50 with long conditions...`,
@@ -1568,17 +1759,22 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getMovingAverages(symbol),
+            this.getMovingAverages(symbol, exchange),
           ])
             .then(([analysis, mas]) => {
               if (mas.maSignal !== 'ABOVE') return null;
@@ -1606,13 +1802,29 @@ export class MarketScannerService {
                 fundingRate: tf1h?.fundingRate ?? 0,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) results.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: results.length,
+        filtered: processedCount - results.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${results.length}`,
+      });
     }
 
     results.sort((a, b) => b.score - a.score);
@@ -1623,14 +1835,14 @@ export class MarketScannerService {
     );
 
     return {
-      symbols: results.slice(0, limit),
+      symbols: results.slice(0, limit > 0 ? limit : 1000000),
       scanned: symbols.length,
       duration,
       timestamp: new Date().toISOString(),
     };
   }
 
-  async scanForWeeklyAboveEma50WithLong(limit = 20): Promise<{
+  async scanForWeeklyAboveEma50WithLong(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<{
     symbols: Array<{
       symbol: string;
       priceVsEma50: number | null;
@@ -1648,12 +1860,10 @@ export class MarketScannerService {
     timestamp: string;
   }> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting weekly above EMA50 with long conditions scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(
       `Scanning ${symbols.length} symbols for weekly above EMA50 with long conditions...`,
@@ -1675,17 +1885,22 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getWeeklyAboveEma50(symbol),
+            this.getWeeklyAboveEma50(symbol, exchange),
           ])
             .then(([analysis, weeklyEma]) => {
               if (!weeklyEma.aboveEma50) return null;
@@ -1711,13 +1926,29 @@ export class MarketScannerService {
                 fundingRate: tf1h?.fundingRate ?? 0,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) results.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: results.length,
+        filtered: processedCount - results.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${results.length}`,
+      });
     }
 
     results.sort((a, b) => b.score - a.score);
@@ -1728,14 +1959,18 @@ export class MarketScannerService {
     );
 
     return {
-      symbols: results.slice(0, limit),
+      symbols: results.slice(0, limit > 0 ? limit : 1000000),
       scanned: symbols.length,
       duration,
       timestamp: new Date().toISOString(),
     };
   }
 
-  private async getPullbackDataMonthly(symbol: string): Promise<{
+  private async getPullbackDataMonthly(
+    symbol: string,
+    emaPeriod = 50,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     maPullback: 'BULLISH_PULLBACK' | 'BEARISH_PULLBACK' | null;
     maPullbackTouches: number;
     priceVsEma50: number | null;
@@ -1750,9 +1985,11 @@ export class MarketScannerService {
         '1M',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
-      if (klines.length < 50) {
+      if (klines.length < emaPeriod) {
         return {
           maPullback: null,
           maPullbackTouches: 0,
@@ -1764,8 +2001,8 @@ export class MarketScannerService {
 
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
-      const ema50 = this.calculateEMA(closePrices, 50);
-      const ema50Series = this.calculateEMASeries(closePrices, 50);
+      const ema50 = calculateEMA(closePrices, emaPeriod);
+      const ema50Series = calculateEMASeries(closePrices, emaPeriod);
 
       const priceVsEma50 = ema50
         ? ((currentPrice - ema50) / ema50) * 100
@@ -1850,14 +2087,12 @@ export class MarketScannerService {
     return { maPullback: null, maPullbackTouches: touchCount };
   }
 
-  async scanForPullbacksMonthly(limit = 20): Promise<PullbackResult> {
+  async scanForPullbacksMonthly(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<PullbackResult> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting monthly pullback scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(
       `Scanning ${symbols.length} symbols for monthly pullbacks...`,
@@ -1868,17 +2103,22 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getPullbackDataMonthly(symbol),
+            this.getPullbackDataMonthly(symbol, emaPeriod, exchange),
           ])
             .then(([analysis, pullback]) => {
               if (!pullback.maPullback) return null;
@@ -1898,24 +2138,40 @@ export class MarketScannerService {
                 ema50: pullback.ema50,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) allPullbacks.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: allPullbacks.length,
+        filtered: processedCount - allPullbacks.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${allPullbacks.length}`,
+      });
     }
 
     const longs = allPullbacks
       .filter((r) => r.maPullback === 'BULLISH_PULLBACK')
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const shorts = allPullbacks
       .filter((r) => r.maPullback === 'BEARISH_PULLBACK')
       .sort((a, b) => a.score - b.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
 
     const all = [...allPullbacks].sort((a, b) => b.score - a.score);
 
@@ -1934,7 +2190,11 @@ export class MarketScannerService {
     };
   }
 
-  private async getReapproachDataMonthly(symbol: string): Promise<{
+  private async getReapproachDataMonthly(
+    symbol: string,
+    emaPeriod = 50,
+    exchange: ExchangeName = 'binance',
+  ): Promise<{
     maReapproach: 'BULLISH_REAPPROACH' | 'BEARISH_REAPPROACH' | null;
     breakoutDay: number | null;
     currentDistance: number | null;
@@ -1950,9 +2210,11 @@ export class MarketScannerService {
         '1M',
         startTime,
         endTime,
+        1000,
+        exchange,
       );
 
-      if (klines.length < 50) {
+      if (klines.length < emaPeriod) {
         return {
           maReapproach: null,
           breakoutDay: null,
@@ -1965,8 +2227,8 @@ export class MarketScannerService {
 
       const closePrices = klines.map((k) => parseFloat(k[4]));
       const currentPrice = closePrices[closePrices.length - 1];
-      const ema50 = this.calculateEMA(closePrices, 50);
-      const ema50Series = this.calculateEMASeries(closePrices, 50);
+      const ema50 = calculateEMA(closePrices, emaPeriod);
+      const ema50Series = calculateEMASeries(closePrices, emaPeriod);
 
       const priceVsEma50 = ema50
         ? ((currentPrice - ema50) / ema50) * 100
@@ -2068,7 +2330,7 @@ export class MarketScannerService {
     return { maReapproach: null, breakoutDay: null, currentDistance: null };
   }
 
-  async scanForReapproachMonthly(limit = 20): Promise<{
+  async scanForReapproachMonthly(limit = 20, exchange: ExchangeName = 'binance', scanIdParam?: string, emaPeriod = 50): Promise<{
     longs: ReapproachSignal[];
     shorts: ReapproachSignal[];
     all: ReapproachSignal[];
@@ -2077,12 +2339,10 @@ export class MarketScannerService {
     timestamp: string;
   }> {
     const startTime = Date.now();
+    const scanId = scanIdParam || this.generateScanId();
     this.logger.log('Starting monthly reapproach scan...');
 
-    const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
-      .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol);
+    const symbols = await this.getScanSymbols(exchange);
 
     this.logger.log(
       `Scanning ${symbols.length} symbols for monthly reapproach...`,
@@ -2093,17 +2353,22 @@ export class MarketScannerService {
     const analysisStart = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
+    let processedCount = 0;
     for (let i = 0; i < symbols.length; i += batchSize) {
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
-        batch.map((symbol) =>
-          Promise.all([
+        batch.map((symbol) => {
+          const ex = exchange || 'binance';
+          this.logger.log(`[${ex}] scanning ${symbol}`);
+          this.gateway.broadcastProgress(scanId, { type: 'debug', scanId, processed: 0, total: 0, matches: 0, filtered: 0, rate: 0, elapsed: 0, eta: 0, message: `[${ex}] scanning ${symbol}`, details: { symbol, reason: 'checking' } });
+          return Promise.all([
             this.marketSignalService.analyzeSymbol(
               symbol,
               analysisStart,
               endTime,
+              exchange,
             ),
-            this.getReapproachDataMonthly(symbol),
+            this.getReapproachDataMonthly(symbol, emaPeriod, exchange),
           ])
             .then(([analysis, reapproach]) => {
               if (!reapproach.maReapproach) return null;
@@ -2124,23 +2389,39 @@ export class MarketScannerService {
                 ema50: reapproach.ema50,
               };
             })
-            .catch(() => null),
-        ),
+            .catch(() => null);
+        }),
       );
 
       for (const result of batchResults) {
         if (result) allReapproach.push(result);
       }
+      processedCount += batch.length;
+      if (this.cancelledScans.has(scanId)) {
+        break;
+      }
+      this.gateway.broadcastProgress(scanId, {
+        type: 'progress',
+        scanId,
+        processed: processedCount,
+        total: symbols.length,
+        matches: allReapproach.length,
+        filtered: processedCount - allReapproach.length,
+        rate: processedCount / ((Date.now() - startTime) / 1000 || 1),
+        elapsed: (Date.now() - startTime) / 1000,
+        eta: 0,
+        message: `Progress: ${processedCount}/${symbols.length} | Matches: ${allReapproach.length}`,
+      });
     }
 
     const longs = allReapproach
       .filter((r) => r.maReapproach === 'BULLISH_REAPPROACH')
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
     const shorts = allReapproach
       .filter((r) => r.maReapproach === 'BEARISH_REAPPROACH')
       .sort((a, b) => a.score - b.score)
-      .slice(0, limit);
+      .slice(0, limit > 0 ? limit : 1000000);
     const all = [...allReapproach].sort((a, b) => b.score - a.score);
 
     const duration = Date.now() - startTime;

@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Post, Query } from '@nestjs/common';
 import { IchimokuCombinedService } from './ichimoku-combined.service';
 import type { IchimokuCombinedScanResult } from './types/ichimoku-combined.types';
 
@@ -12,12 +12,19 @@ export class IchimokuCombinedController {
     @Query('limit') limit?: string,
     @Query('interval') interval?: string,
     @Query('exchange') exchange?: string,
+    @Query('scanId') scanId?: string,
   ): Promise<IchimokuCombinedScanResult> {
     return this.scanner.scan({
       symbols,
       limit: limit ? Number(limit) : undefined,
       interval,
       exchange,
+      scanId,
     });
+  }
+
+  @Post('cancel')
+  cancel(@Query('scanId') scanId: string) {
+    return this.scanner.cancel(scanId);
   }
 }
