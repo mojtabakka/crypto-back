@@ -8,7 +8,10 @@ function numberFromEnv(value: string | undefined, fallback: number): number {
  * Values keep their previous defaults so behaviour does not change.
  */
 export const appConfig = {
-  port: numberFromEnv(process.env.PORT, 3000),
+  port: (() => {
+    const parsed = numberFromEnv(process.env.PORT, 3005);
+    return parsed > 0 ? parsed : 3005;
+  })(),
   database: {
     host: process.env.DB_HOST || 'localhost',
     port: numberFromEnv(process.env.DB_PORT, 3306),

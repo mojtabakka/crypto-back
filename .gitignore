@@ -46,6 +46,10 @@ lerna-debug.log*
 .temp
 .tmp
 
+# runtime data files
+/data
+
+
 # Runtime data
 pids
 *.pid

@@ -295,6 +295,13 @@ export class NewsService {
       name: 'Cointelegraph Ethereum',
       url: 'https://cointelegraph.com/tags/ethereum.rss',
     },
+    { name: 'CoinDesk', url: 'https://www.coindesk.com/arc/outboundfeeds/rss/' },
+    { name: 'Decrypt', url: 'https://decrypt.co/feed' },
+    { name: 'The Block', url: 'https://www.theblock.co/rss.xml' },
+    { name: 'CryptoSlate', url: 'https://cryptoslate.com/feed/' },
+    { name: 'Bitcoin Magazine', url: 'https://bitcoinmagazine.com/feed' },
+    { name: 'Bitcoin.com News', url: 'https://news.bitcoin.com/feed' },
+    { name: 'The Defiant', url: 'https://thedefiant.io/feed' },
   ];
 
   private readonly COINMARKETCAL_URL =

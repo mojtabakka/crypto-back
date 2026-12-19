@@ -58,6 +58,10 @@ export interface IchimokuOIScanParams {
   exchange?: string;
   direction?: ScanDirection;
   scanId?: string;
+  minVolumeRatio?: number;
+  minCandles?: number;
+  minScore?: number;
+  volumeByMarketCap?: boolean;
 }
 
 export type StreamMessageType = 'match' | 'progress' | 'complete' | 'error';

@@ -24,4 +24,5 @@ export interface FourFormulaScanParams {
   exchange?: string;
   direction?: 'LONG' | 'SHORT' | 'ALL';
   minScore?: number;
+  scanId?: string;
 }

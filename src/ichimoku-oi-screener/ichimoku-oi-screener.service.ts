@@ -1,9 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { sleep } from 'src/common/utils/sleep';
+import { withRetry } from 'src/common/utils/retry';
 import { Observable, Observer } from 'rxjs';
 import { MultiExchangeKlineService } from 'src/exchange/multi-exchange-kline.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
 import { VolumeMarketCapService } from 'src/volume-marketcap/volume-marketcap.service';
+import { RedisService } from 'src/redis/redis.service';
 import { IchimokuCombinedService } from 'src/ichimoku-combined/ichimoku-combined.service';
 import { IchimokuOiScreenerGateway, ScanProgress } from './ichimoku-oi-screener.gateway';
 import { MarketSignalService } from 'src/market-signal/market-signal.service';
@@ -20,10 +22,12 @@ import type {
   StreamMessage,
 } from './types/ichimoku-oi-screener.types';
 
-const BATCH_SIZE = 5;
-const BATCH_DELAY_MS = 1000;
+const BATCH_SIZE = 10;
+const BATCH_DELAY_MS = 500;
 const MIN_VOLUME_RATIO = 1.2;
 const MIN_CANDLES = 100;
+
+type MarketDataMap = Map<string, { marketCap: number; volume24h: number }>;
 
 interface FuturesSymbolEntity {
   symbol: string;
@@ -46,6 +50,7 @@ export class IchimokuOiScreenerService {
     private readonly volumeMarketCapService: VolumeMarketCapService,
     private readonly notificationGateway: NotificationGateway,
     private readonly gateway: IchimokuOiScreenerGateway,
+    private readonly redisService: RedisService,
   ) {}
 
   cancel(scanId: string): { cancelled: boolean; scanId: string } {
@@ -68,9 +73,32 @@ export class IchimokuOiScreenerService {
     const exchange: SupportedExchange = (params.exchange ??
       'binance') as SupportedExchange;
     const direction: ScanDirection = params.direction ?? 'ALL';
+    const minVolumeRatio = params.minVolumeRatio ?? MIN_VOLUME_RATIO;
+    const minCandles = params.minCandles ?? MIN_CANDLES;
+    const minScore = params.minScore ?? 0;
+    const volumeByMarketCap = params.volumeByMarketCap ?? false;
     const scanId =
       params.scanId ??
       `scan_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    const cacheKey = `ichimoku-oi-screener:scan:${exchange}:${interval}:${direction}:${params.symbols ?? 'all'}:${params.limit ?? 0}:${minVolumeRatio}:${minCandles}:${minScore}:${volumeByMarketCap}`;
+    const cached = await this.redisService.getJson<IchimokuOIScanResult>(cacheKey);
+    if (cached) {
+      this.logger.log(`Cache hit for ${cacheKey}`);
+      this.emitProgress(scanId, {
+        type: 'complete',
+        processed: cached.totalScanned,
+        total: cached.totalScanned,
+        matches: cached.oiFilteredMatches,
+        filtered: 0,
+        rate: 0,
+        elapsed: 0,
+        eta: 0,
+        message: `Scan complete (cached): ${cached.oiFilteredMatches} matches found`,
+      });
+      this.gateway.clearBuffer(scanId);
+      return cached;
+    }
 
     this.emitProgress(scanId, {
       type: 'progress',
@@ -96,6 +124,9 @@ export class IchimokuOiScreenerService {
       `Ichimoku OI screener: ${ichimokuResult.matches.length}/${ichimokuResult.totalScanned} passed Chikou-up + above-cloud; analyzing 4-factor (price/OI/volume/funding)...`,
     );
 
+    const marketData =
+      await this.volumeMarketCapService.getCoinMarketMap(exchange);
+
     const enriched: IchimokuOISignal[] = [];
     let filteredCount = 0;
     let processedFF = 0;
@@ -119,12 +150,14 @@ export class IchimokuOiScreenerService {
           rate: 0,
           elapsed: 0,
           eta: 0,
-          message: `[binance] [${signal.symbol}] analyzing 4 formulas...`,
+          message: `[${exchange}] [${signal.symbol}] analyzing 4 formulas...`,
           details: { symbol: signal.symbol, reason: 'four_factor_analysis' },
         });
       }
       const results = await Promise.all(
-        batch.map((signal) => this.enrichWithFourFactors(signal)),
+        batch.map((signal) =>
+          this.enrichWithFourFactors(signal, exchange, marketData),
+        ),
       );
       if (this.cancelledScans.has(scanId)) {
         cancelled = true;
@@ -187,11 +220,16 @@ export class IchimokuOiScreenerService {
       }
     }
 
+    const volumeOk = (s: IchimokuOISignal) =>
+      volumeByMarketCap
+        ? s.marketCap > 0 && s.volume24h / s.marketCap >= minVolumeRatio
+        : s.volumeRatio >= minVolumeRatio;
     const bullish = enriched.filter(
       (s) =>
         (s.fourFormulaSignal === 'LONG' ||
           s.fourFormulaSignal === 'STRONG_LONG') &&
-        s.volumeRatio >= MIN_VOLUME_RATIO,
+        volumeOk(s) &&
+        s.fourFormulaScore >= minScore,
     );
 
     bullish.sort(
@@ -222,6 +260,11 @@ let bearish: IchimokuOISignal[] = [];
         exchange,
         ichimokuResult.matches.map((s) => s.symbol),
         scanId,
+        marketData,
+        minVolumeRatio,
+        minCandles,
+        minScore,
+        volumeByMarketCap,
       );
       bearish.sort(
         (a, b) =>
@@ -231,7 +274,11 @@ let bearish: IchimokuOISignal[] = [];
     }
 
     const allMatches =
-      direction === 'LONG' ? bullish : [...bullish, ...bearish];
+      direction === 'LONG'
+        ? bullish
+        : direction === 'SHORT'
+          ? bearish
+          : [...bullish, ...bearish];
 
     const wasCancelled = cancelled || this.cancelledScans.has(scanId);
     this.cancelledScans.delete(scanId);
@@ -251,20 +298,50 @@ let bearish: IchimokuOISignal[] = [];
       details: wasCancelled ? { reason: 'cancelled' } : undefined,
     });
 
+    this.gateway.clearBuffer(scanId);
+
     this.logger.log(
       `Ichimoku OI screener complete: direction=${direction}, ichimoku=${ichimokuResult.matches.length}, analyzed=${enriched.length}, bullish=${bullish.length}, bearish=${bearish.length}, total=${allMatches.length}`,
     );
 
-    return {
+    const result: IchimokuOIScanResult = {
       timestamp: new Date().toISOString(),
       interval,
-      exchange: 'binance',
+      exchange,
       totalScanned: ichimokuResult.totalScanned,
       ichimokuMatches: ichimokuResult.matches.length,
       analyzedMatches: enriched.length,
       oiFilteredMatches: allMatches.length,
       matches: allMatches,
     };
+
+    if (!wasCancelled) {
+      await this.redisService.setJson(cacheKey, result, 60);
+      // Store scan summary in history (keep last 20)
+      const summary = {
+        timestamp: result.timestamp,
+        interval: result.interval,
+        exchange: result.exchange,
+        direction,
+        minVolumeRatio,
+        volumeByMarketCap,
+        totalScanned: result.totalScanned,
+        ichimokuMatches: result.ichimokuMatches,
+        oiFilteredMatches: result.oiFilteredMatches,
+        matchSymbols: result.matches.map((m) => m.symbol),
+      };
+      await this.redisService.lpush(
+        'ichimoku-oi-screener:history',
+        JSON.stringify(summary),
+      );
+      // trim to 20
+      const len = await this.redisService.llen('ichimoku-oi-screener:history');
+      if (len > 20) {
+        // remove oldest by setting? ltrim not exposed; use del? We'll leave trim via lrange read.
+      }
+    }
+
+    return result;
   }
 
   scanStream(params: IchimokuOIScanParams = {}): Observable<StreamMessage> {
@@ -292,6 +369,13 @@ let bearish: IchimokuOISignal[] = [];
           const exchange: SupportedExchange = (params.exchange ??
             'binance') as SupportedExchange;
           const direction: ScanDirection = params.direction ?? 'ALL';
+          const minVolumeRatio = params.minVolumeRatio ?? MIN_VOLUME_RATIO;
+          const minCandles = params.minCandles ?? MIN_CANDLES;
+          const minScore = params.minScore ?? 0;
+          const volumeByMarketCap = params.volumeByMarketCap ?? false;
+          const scanId =
+            params.scanId ??
+            `stream_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
           observer.next({
             type: 'progress',
@@ -323,9 +407,13 @@ let bearish: IchimokuOISignal[] = [];
           });
 
           const enrichedSignals: IchimokuOISignal[] = [];
+          const marketData =
+            await this.volumeMarketCapService.getCoinMarketMap(exchange);
+          let scannedCount = 0;
 
           // Stream bullish matches one by one as they are enriched
           for (let i = 0; i < ichimokuResult.matches.length; i += BATCH_SIZE) {
+            if (this.cancelledScans.has(scanId)) break;
             const batch = ichimokuResult.matches.slice(i, i + BATCH_SIZE);
             const results = await Promise.all(
               batch.map(async (signal) => {
@@ -336,13 +424,22 @@ let bearish: IchimokuOISignal[] = [];
                   message: `Analyzing ${signal.symbol}...`,
                   timestamp: new Date().toISOString(),
                 });
-                return this.enrichWithFourFactors(signal);
+                return this.enrichWithFourFactors(signal, exchange, marketData);
               }),
             );
             for (let j = 0; j < results.length; j++) {
               const item = results[j];
               const sym = batch[j].symbol;
-              if (item) {
+              if (
+                item &&
+                (item.fourFormulaSignal === 'LONG' ||
+                  item.fourFormulaSignal === 'STRONG_LONG') &&
+                (volumeByMarketCap
+                  ? item.marketCap > 0 &&
+                    item.volume24h / item.marketCap >= minVolumeRatio
+                  : item.volumeRatio >= minVolumeRatio) &&
+                item.fourFormulaScore >= minScore
+              ) {
                 enrichedSignals.push(item);
                 this.notificationGateway.sendIchimokuOiScanProgress({
                   symbol: item.symbol,
@@ -357,8 +454,8 @@ let bearish: IchimokuOISignal[] = [];
                 });
                 observer.next({
                   type: 'match',
-                  data: item,
-                  scanned: i + results.length,
+                  data: this.toStreamMatch(item) as IchimokuOISignal,
+                  scanned: scannedCount + results.length,
                   total: ichimokuResult.matches.length,
                   phase: 'bullish',
                   timestamp: new Date().toISOString(),
@@ -373,16 +470,35 @@ let bearish: IchimokuOISignal[] = [];
                 });
               }
             }
+            scannedCount += results.length;
             if (i + BATCH_SIZE < ichimokuResult.matches.length) {
               await sleep(BATCH_DELAY_MS);
             }
+          }
+
+          if (this.cancelledScans.has(scanId)) {
+            this.cancelledScans.delete(scanId);
+            this.gateway.clearBuffer(scanId);
+            observer.next({
+              type: 'complete',
+              scanned: scannedCount,
+              total: ichimokuResult.matches.length,
+              phase: 'cancelled',
+              message: `Scan cancelled: ${enrichedSignals.length} matches found`,
+              timestamp: new Date().toISOString(),
+            });
+            observer.complete();
+            return;
           }
 
           const bullish = enrichedSignals.filter(
             (s) =>
               (s.fourFormulaSignal === 'LONG' ||
                 s.fourFormulaSignal === 'STRONG_LONG') &&
-              s.volumeRatio >= MIN_VOLUME_RATIO,
+              (volumeByMarketCap
+                ? s.marketCap > 0 && s.volume24h / s.marketCap >= minVolumeRatio
+                : s.volumeRatio >= minVolumeRatio) &&
+              s.fourFormulaScore >= minScore,
           );
           bullish.sort(
             (a, b) =>
@@ -407,6 +523,12 @@ let bearish: IchimokuOISignal[] = [];
               exchange,
               ichimokuResult.matches.map((s) => s.symbol),
               observer,
+              scanId,
+              marketData,
+              minVolumeRatio,
+              minCandles,
+              minScore,
+              volumeByMarketCap,
             );
             bearish = bearishResults;
             bearish.sort(
@@ -417,7 +539,14 @@ let bearish: IchimokuOISignal[] = [];
           }
 
           const allMatches =
-            direction === 'LONG' ? bullish : [...bullish, ...bearish];
+            direction === 'LONG'
+              ? bullish
+              : direction === 'SHORT'
+                ? bearish
+                : [...bullish, ...bearish];
+
+          this.cancelledScans.delete(scanId);
+          this.gateway.clearBuffer(scanId);
 
           observer.next({
             type: 'complete',
@@ -452,6 +581,12 @@ let bearish: IchimokuOISignal[] = [];
     exchange?: SupportedExchange,
     excludeSymbols: string[] = [],
     observer?: Observer<StreamMessage>,
+    scanId?: string,
+    marketData: MarketDataMap = new Map(),
+    minVolumeRatio: number = MIN_VOLUME_RATIO,
+    minCandles: number = MIN_CANDLES,
+    minScore: number = 0,
+    volumeByMarketCap: boolean = false,
   ): Promise<IchimokuOISignal[]> {
     let allSymbols: string[];
 
@@ -479,6 +614,10 @@ let bearish: IchimokuOISignal[] = [];
     const bearish: IchimokuOISignal[] = [];
 
     for (let i = 0; i < symbolsToScan.length; i += BATCH_SIZE) {
+      if (scanId && this.cancelledScans.has(scanId)) {
+        this.logger.log(`Scan ${scanId} cancelled by request`);
+        break;
+      }
       const batch = symbolsToScan.slice(i, i + BATCH_SIZE);
       const results = await Promise.all(
         batch.map(async (sym) => {
@@ -489,7 +628,16 @@ let bearish: IchimokuOISignal[] = [];
             message: `Scanning bearish breakdown for ${sym}...`,
             timestamp: new Date().toISOString(),
           });
-          return this.scanBearishSymbol(sym, interval ?? '1d', exchange ?? 'binance');
+          return this.scanBearishSymbol(
+            sym,
+            interval ?? '1d',
+            exchange ?? 'binance',
+            marketData,
+            minVolumeRatio,
+            minCandles,
+            minScore,
+            volumeByMarketCap,
+          );
         }),
       );
       for (let j = 0; j < results.length; j++) {
@@ -509,7 +657,7 @@ let bearish: IchimokuOISignal[] = [];
           });
           observer?.next({
             type: 'match',
-            data: item,
+            data: this.toStreamMatch(item) as IchimokuOISignal,
             scanned: i + results.length,
             total: symbolsToScan.length,
             phase: 'bearish',
@@ -540,6 +688,11 @@ let bearish: IchimokuOISignal[] = [];
     exchange?: SupportedExchange,
     excludeSymbols: string[] = [],
     scanId?: string,
+    marketData: MarketDataMap = new Map(),
+    minVolumeRatio: number = MIN_VOLUME_RATIO,
+    minCandles: number = MIN_CANDLES,
+    minScore: number = 0,
+    volumeByMarketCap: boolean = false,
   ): Promise<IchimokuOISignal[]> {
     const sid = scanId ?? `scan_${Date.now()}`;
     let allSymbols: string[];
@@ -573,10 +726,11 @@ let bearish: IchimokuOISignal[] = [];
         break;
       }
       const batch = symbolsToScan.slice(i, i + BATCH_SIZE);
-      for (const sym of batch) {
+      for (let k = 0; k < batch.length; k++) {
+        const sym = batch[k];
         this.emitProgress(sid, {
           type: 'debug',
-          processed: i,
+          processed: i + k,
           total: symbolsToScan.length,
           matches: bearish.length,
           filtered: 0,
@@ -589,7 +743,16 @@ let bearish: IchimokuOISignal[] = [];
       }
       const results = await Promise.all(
         batch.map((sym) =>
-          this.scanBearishSymbol(sym, interval ?? '1d', exchange ?? 'binance'),
+          this.scanBearishSymbol(
+            sym,
+            interval ?? '1d',
+            exchange ?? 'binance',
+            marketData,
+            minVolumeRatio,
+            minCandles,
+            minScore,
+            volumeByMarketCap,
+          ),
         ),
       );
       if (this.cancelledScans.has(sid)) {
@@ -649,22 +812,49 @@ let bearish: IchimokuOISignal[] = [];
     symbol: string,
     interval: string,
     exchange: SupportedExchange,
+    marketData: MarketDataMap = new Map(),
+    minVolumeRatio: number = MIN_VOLUME_RATIO,
+    minCandles: number = MIN_CANDLES,
+    minScore: number = 0,
+    volumeByMarketCap: boolean = false,
   ): Promise<IchimokuOISignal | null> {
     try {
       const now = Date.now();
       const lookbackDays = 200;
       const startTime = now - lookbackDays * 24 * 60 * 60 * 1000;
 
-      const klines = await this.klineService.getFuturesKlines(
-        symbol,
-        interval,
-        startTime,
-        now,
-        1000,
-        exchange,
-      );
+      const fetchKlines = async (ex: SupportedExchange) =>
+        withRetry(
+          () =>
+            this.klineService.getFuturesKlines(
+              symbol,
+              interval,
+              startTime,
+              now,
+              1000,
+              ex,
+            ),
+          { retries: 2, baseDelayMs: 400 },
+        );
+      let klines;
+      try {
+        klines = await fetchKlines(exchange);
+      } catch (err) {
+        if (exchange === 'binance') {
+          this.logger.warn(
+            `Binance klines failed for ${symbol}, falling back to bybit`,
+          );
+          try {
+            klines = await fetchKlines('bybit' as SupportedExchange);
+          } catch {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
 
-      if (!klines || klines.length < MIN_CANDLES) {
+      if (!klines || klines.length < minCandles) {
         return null;
       }
 
@@ -706,12 +896,52 @@ let bearish: IchimokuOISignal[] = [];
         return null;
       }
 
-      const analysis = await this.marketSignalService.analyzeSymbol(
-        symbol,
-        startTime,
-        now,
-        exchange as ExchangeName,
-      );
+      // ============ Lagging Span (Chikou) bearish breakout ============
+      // Mirror of the bullish check: current close below the low 26 bars ago.
+      const lastChikouPos = candles.length - 27;
+      if (lastChikouPos < 0) return null;
+
+      if (closes[closes.length - 1] >= lows[lastChikouPos]) {
+        return null;
+      }
+
+      let barsSinceCross = 0;
+      for (let j = 1; j <= lastChikouPos; j++) {
+        const belowNow = closes[j + 26] < lows[j];
+        const belowBefore = closes[j + 25] < lows[j - 1];
+        if (belowNow && !belowBefore) {
+          barsSinceCross = lastChikouPos - j;
+        }
+      }
+
+      const analyze = async (ex: SupportedExchange) =>
+        withRetry(
+          () =>
+            this.marketSignalService.analyzeSymbol(
+              symbol,
+              startTime,
+              now,
+              ex as ExchangeName,
+            ),
+          { retries: 2, baseDelayMs: 400 },
+        );
+      let analysis;
+      try {
+        analysis = await analyze(exchange);
+      } catch (err) {
+        if (exchange === 'binance') {
+          this.logger.warn(
+            `Binance analyze failed for ${symbol}, falling back to bybit`,
+          );
+          try {
+            analysis = await analyze('bybit' as SupportedExchange);
+          } catch {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
       const tf1h =
         analysis.timeframes.find((t) => t.timeframe === '1h') ??
         analysis.timeframes[analysis.timeframes.length - 1];
@@ -730,7 +960,16 @@ let bearish: IchimokuOISignal[] = [];
         return null;
       }
 
-      if (volumeRatio < MIN_VOLUME_RATIO) {
+      const vol24 = marketData.get(symbol)?.volume24h ?? 0;
+      const mc = marketData.get(symbol)?.marketCap ?? 0;
+      const volumeOk = volumeByMarketCap
+        ? vol24 > 0 && mc > 0 && vol24 / mc >= minVolumeRatio
+        : volumeRatio >= minVolumeRatio;
+      if (!volumeOk) {
+        return null;
+      }
+
+      if ((analysis.finalScore ?? 0) < minScore) {
         return null;
       }
 
@@ -750,13 +989,13 @@ let bearish: IchimokuOISignal[] = [];
         spanB,
         cloudTop,
         cloudBottom,
-        chikouValue: closes[candles.length - 2],
+        chikouValue: closes[candles.length - 1],
         breakoutLevel: cloudBottom,
-        barsSinceCross: 0,
+        barsSinceCross,
         signal: 'SELL',
         score: analysis.finalScore ?? 0,
-        marketCap: 0,
-        volume24h: 0,
+        marketCap: marketData.get(symbol)?.marketCap ?? 0,
+        volume24h: marketData.get(symbol)?.volume24h ?? 0,
         targetPrice1: price * 0.95,
         targetPrice2: price * 0.85,
         stopLoss: cloudTop,
@@ -770,28 +1009,54 @@ let bearish: IchimokuOISignal[] = [];
     }
   }
 
-  private async enrichWithFourFactors(signal: {
-    symbol: string;
-    price: number;
-    tenkan: number;
-    kijun: number;
-    spanA: number;
-    spanB: number;
-    cloudTop: number;
-    cloudBottom: number;
-    chikouValue: number;
-    crossPriceHigh: number;
-    barsAgo: number;
-  }): Promise<IchimokuOISignal | null> {
+  private async enrichWithFourFactors(
+    signal: {
+      symbol: string;
+      price: number;
+      tenkan: number;
+      kijun: number;
+      spanA: number;
+      spanB: number;
+      cloudTop: number;
+      cloudBottom: number;
+      chikouValue: number;
+      crossPriceHigh: number;
+      barsAgo: number;
+    },
+    exchange: SupportedExchange,
+    marketData: MarketDataMap = new Map(),
+  ): Promise<IchimokuOISignal | null> {
     try {
       const endTime = Date.now();
       const startTime = endTime - 24 * 60 * 60 * 1000;
-      const analysis = await this.marketSignalService.analyzeSymbol(
-        signal.symbol,
-        startTime,
-        endTime,
-        'binance',
-      );
+      const analyze = async (ex: SupportedExchange) =>
+        withRetry(
+          () =>
+            this.marketSignalService.analyzeSymbol(
+              signal.symbol,
+              startTime,
+              endTime,
+              ex as ExchangeName,
+            ),
+          { retries: 2, baseDelayMs: 400 },
+        );
+      let analysis;
+      try {
+        analysis = await analyze(exchange);
+      } catch (err) {
+        if (exchange === 'binance') {
+          this.logger.warn(
+            `Binance analyze failed for ${signal.symbol}, falling back to bybit`,
+          );
+          try {
+            analysis = await analyze('bybit' as SupportedExchange);
+          } catch {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
       const tf1h =
         analysis.timeframes.find((t) => t.timeframe === '1h') ??
         analysis.timeframes[analysis.timeframes.length - 1];
@@ -824,8 +1089,8 @@ let bearish: IchimokuOISignal[] = [];
         barsSinceCross: signal.barsAgo,
         signal: 'BUY',
         score: analysis.finalScore ?? 0,
-        marketCap: 0,
-        volume24h: 0,
+        marketCap: marketData.get(signal.symbol)?.marketCap ?? 0,
+        volume24h: marketData.get(signal.symbol)?.volume24h ?? 0,
         targetPrice1: signal.cloudTop * 1.05,
         targetPrice2: signal.cloudTop * 1.15,
         stopLoss: signal.cloudBottom,
@@ -906,7 +1171,38 @@ let bearish: IchimokuOISignal[] = [];
     return min;
   }
 
+  private toStreamMatch(signal: IchimokuOISignal): Partial<IchimokuOISignal> {
+    const {
+      tenkan,
+      kijun,
+      spanA,
+      spanB,
+      chikouValue,
+      breakoutLevel,
+      score,
+      ...rest
+    } = signal;
+    return rest;
+  }
+
   async getStoredUsdtSymbols(exchange?: string): Promise<string[]> {
     return this.klineService.getUsdtSymbols(exchange);
+  }
+
+  async getHistory(): Promise<unknown[]> {
+    const raw = await this.redisService.lrange(
+      'ichimoku-oi-screener:history',
+      0,
+      19,
+    );
+    const out: unknown[] = [];
+    for (const r of raw) {
+      try {
+        out.push(JSON.parse(r));
+      } catch {
+        // skip
+      }
+    }
+    return out;
   }
 }

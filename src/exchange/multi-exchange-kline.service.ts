@@ -7,7 +7,10 @@ import { MexcService } from 'src/mexc/mexc.service';
 import { ToobitService } from 'src/toobit/toobit.service';
 import { OurbitService } from 'src/ourbit/ourbit.service';
 import { LbankService } from 'src/lbank/lbank.service';
+import { HyperliquidService } from 'src/hyperliquid/hyperliquid.service';
+import { CoinbaseService } from 'src/coinbase/coinbase.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
+import { RedisService } from 'src/redis/redis.service';
 
 import { BinanceKline } from 'src/market/dto/binance-kline.type';
 
@@ -18,7 +21,9 @@ export type SupportedExchange =
   | 'toobit'
   | 'ourbit'
   | 'lbank'
-  | 'okx';
+  | 'okx'
+  | 'hyperliquid'
+  | 'coinbase';
 
 @Injectable()
 export class MultiExchangeKlineService {
@@ -32,7 +37,10 @@ export class MultiExchangeKlineService {
     private readonly toobitService: ToobitService,
     private readonly ourbitService: OurbitService,
     private readonly lbankService: LbankService,
+    private readonly hyperliquidService: HyperliquidService,
+    private readonly coinbaseService: CoinbaseService,
     private readonly futuresSymbolsService: FuturesSymbolsService,
+    private readonly redisService: RedisService,
   ) {}
 
   async getUsdtSymbols(exchange: string = 'binance'): Promise<string[]> {
@@ -73,6 +81,10 @@ export class MultiExchangeKlineService {
         return this.ourbitService.getTickers();
       case 'lbank':
         return this.lbankService.getTickers();
+      case 'hyperliquid':
+        return this.hyperliquidService.getTickers();
+      case 'coinbase':
+        return this.coinbaseService.getTickers();
       case 'mexc':
       case 'mex':
         return this.mexcService.getTickers();
@@ -95,7 +107,13 @@ export class MultiExchangeKlineService {
     limit = 1000,
     exchange: SupportedExchange = 'binance',
   ): Promise<BinanceKline[]> {
-    switch (exchange) {
+    const cacheKey = `klines:${exchange}:${symbol}:${interval}:${startTime}:${endTime}:${limit}`;
+    const cached = await this.redisService.getJson<BinanceKline[]>(cacheKey);
+    if (cached) return cached;
+
+    let result: BinanceKline[];
+    const fetchRaw = async (): Promise<BinanceKline[]> => {
+      switch (exchange) {
       case 'bybit':
         return this.bybitService.getFuturesKlines(
           symbol,
@@ -144,6 +162,22 @@ export class MultiExchangeKlineService {
           endTime,
           limit,
         );
+      case 'hyperliquid':
+        return this.hyperliquidService.getFuturesKlines(
+          symbol,
+          interval,
+          startTime,
+          endTime,
+          limit,
+        );
+      case 'coinbase':
+        return this.coinbaseService.getFuturesKlines(
+          symbol,
+          interval,
+          startTime,
+          endTime,
+          limit,
+        );
       case 'binance':
       default:
         return this.binanceService.getFuturesKlines(
@@ -154,6 +188,12 @@ export class MultiExchangeKlineService {
           limit,
         );
     }
+    };
+    result = await fetchRaw();
+    if (result) {
+      await this.redisService.setJson(cacheKey, result, 60);
+    }
+    return result ?? [];
   }
 
   async getKlines(

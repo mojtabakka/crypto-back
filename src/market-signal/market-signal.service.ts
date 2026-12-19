@@ -71,7 +71,15 @@ export class MarketSignalService {
     endTime: number,
     exchange: ExchangeName = 'binance',
   ): Promise<MultiTimeframeAnalysis> {
-    const cacheKey = `analysis:${exchange}:${symbol}:${startTime}:${endTime}`;
+    /*
+     * startTime and endTime come from Date.now(), so raw timestamps give a
+     * new key on every call. Round them to 15-minute buckets (the kline
+     * interval) so repeated scans can reuse the cached result.
+     */
+
+    const BUCKET_MS = 15 * 60 * 1000;
+
+    const cacheKey = `analysis:${exchange}:${symbol}:${Math.floor(startTime / BUCKET_MS)}:${Math.floor(endTime / BUCKET_MS)}`;
 
     const cached =
       await this.redisService.getJson<MultiTimeframeAnalysis>(cacheKey);
@@ -272,6 +280,15 @@ export class MarketSignalService {
     );
 
     // ========================================
+    // Open Interest Value Change (USD)
+    // ========================================
+
+    const oiValueChange = this.calculatePercentageChange(
+      window.endOpenInterestValue,
+      window.startOpenInterestValue,
+    );
+
+    // ========================================
     // Timeframe Analysis
     // ========================================
 
@@ -285,6 +302,8 @@ export class MarketSignalService {
       volumeRatio,
 
       window.fundingRate,
+
+      oiValueChange,
 
       {
         longLiquidation: window.longLiquidation,

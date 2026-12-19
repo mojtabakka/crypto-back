@@ -488,6 +488,7 @@ export class NewListingsService implements OnModuleInit {
     page = 1,
     limit = 20,
     status?: ListingStatus,
+    exchange?: string,
   ): Promise<{
     data: NewListingEntity[];
     total: number;
@@ -503,10 +504,18 @@ export class NewListingsService implements OnModuleInit {
       where.status = 'UPCOMING';
     }
 
-    const [data, total] = await this.newListingRepository
+    const qb = this.newListingRepository
       .createQueryBuilder('nl')
       .where(where)
-      .andWhere('nl.listedDate > :now', { now })
+      .andWhere('nl.listedDate > :now', { now });
+
+    if (exchange) {
+      qb.andWhere('nl.exchange = :exchange', {
+        exchange: exchange.toUpperCase(),
+      });
+    }
+
+    const [data, total] = await qb
       .orderBy('nl.listedDate', 'ASC')
       .skip((page - 1) * limit)
       .take(limit)

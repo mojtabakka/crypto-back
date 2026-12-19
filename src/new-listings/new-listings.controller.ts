@@ -14,15 +14,18 @@ export class NewListingsController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   @ApiQuery({ name: 'status', required: false, type: String })
+  @ApiQuery({ name: 'exchange', required: false, type: String })
   async getAllListings(
     @Query('page') page?: number,
     @Query('limit') limit?: number,
     @Query('status') status?: ListingStatus,
+    @Query('exchange') exchange?: string,
   ) {
     return this.newListingsService.getAllListings(
       page ?? 1,
       limit ?? 20,
       status,
+      exchange,
     );
   }
 

@@ -249,15 +249,15 @@ export class OkxService {
   ): Promise<BinanceLiquidationOrder[]> {
     try {
       const instId = symbol.replace('USDT', '-USDT-SWAP');
+      const instFamily = symbol.replace('USDT', '-USDT');
 
       const response = await axios.get(
         `${this.baseUrl}/api/v5/public/liquidation-orders`,
         {
           params: {
             instType: 'SWAP',
-            instId,
-            startTime,
-            endTime,
+            instFamily,
+            state: 'filled',
             limit: '100',
           },
           headers: {
@@ -271,9 +271,14 @@ export class OkxService {
 
       const orders: BinanceLiquidationOrder[] = [];
       for (const item of data) {
+        if (item.instId && item.instId !== instId) continue;
         const details = item.details;
         if (details && details.length > 0) {
           for (const detail of details) {
+            const ts = Number(detail.ts);
+            if (!Number.isFinite(ts) || ts < startTime || ts > endTime) {
+              continue;
+            }
             orders.push({
               symbol,
               side: detail.side === 'buy' ? 'BUY' : 'SELL',
@@ -285,7 +290,7 @@ export class OkxService {
               timeInForce: 'GTC',
               type: 'MARKET',
               clientOrderId: `okx-${detail.ts}`,
-              lastUpdateTime: Number(detail.ts),
+              lastUpdateTime: ts,
             });
           }
         }

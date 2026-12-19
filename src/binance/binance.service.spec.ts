@@ -1,7 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import axios from 'axios';
 import { BinanceService } from './binance.service';
 import { RedisService } from 'src/redis/redis.service';
+import { OpenInterestSnapshotEntity } from 'src/open-interest-history/entities/open-interest-snapshot.entity';
 
 jest.mock('axios');
 
@@ -17,6 +19,12 @@ describe('BinanceService', () => {
           useValue: {
             getJson: jest.fn().mockResolvedValue(null),
             setJson: jest.fn().mockResolvedValue(undefined),
+          },
+        },
+        {
+          provide: getRepositoryToken(OpenInterestSnapshotEntity),
+          useValue: {
+            createQueryBuilder: jest.fn(),
           },
         },
       ],

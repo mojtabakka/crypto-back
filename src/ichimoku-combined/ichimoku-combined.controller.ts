@@ -27,4 +27,22 @@ export class IchimokuCombinedController {
   cancel(@Query('scanId') scanId: string) {
     return this.scanner.cancel(scanId);
   }
+
+  @Get('backtest')
+  async backtest(
+    @Query('symbol') symbol?: string,
+    @Query('interval') interval?: string,
+    @Query('exchange') exchange?: string,
+    @Query('forwardBars') forwardBars?: string,
+  ) {
+    if (!symbol) {
+      return { error: 'symbol is required' };
+    }
+    return this.scanner.backtest({
+      symbol,
+      interval,
+      exchange,
+      forwardBars: forwardBars ? Number(forwardBars) : undefined,
+    });
+  }
 }

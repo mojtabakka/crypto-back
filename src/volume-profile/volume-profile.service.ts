@@ -158,7 +158,14 @@ export class VolumeProfileService {
       const volume = parseFloat(kline.volume);
 
       const numBins = 20;
-      const binSize = (high - low) / numBins;
+      const range = high - low;
+      if (range <= 0) {
+        const roundedPrice = Math.round(high * 100) / 100;
+        const existingVolume = priceVolumeMap.get(roundedPrice) || 0;
+        priceVolumeMap.set(roundedPrice, existingVolume + volume);
+        continue;
+      }
+      const binSize = range / numBins;
 
       for (let i = 0; i < numBins; i++) {
         const priceLevel = low + binSize * (i + 0.5);

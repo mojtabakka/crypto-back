@@ -8,6 +8,20 @@ export class TelegramService {
   private readonly botToken = appConfig.telegram.botToken;
   private readonly botUsername = appConfig.telegram.botUsername;
   private readonly apiUrl = `https://api.telegram.org/bot${this.botToken}`;
+  private lastError: string | null = null;
+
+  getLastError(): string | null {
+    return this.lastError;
+  }
+
+  private describeError(error: unknown): string {
+    if (axios.isAxiosError(error)) {
+      const description = (error.response?.data as { description?: string } | undefined)
+        ?.description;
+      if (description) return description;
+    }
+    return error instanceof Error ? error.message : String(error);
+  }
 
   async sendMessage(chatId: string, text: string): Promise<boolean> {
     try {
@@ -17,9 +31,11 @@ export class TelegramService {
         parse_mode: 'HTML',
         disable_web_page_preview: true,
       });
+      this.lastError = null;
       return true;
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
+      const msg = this.describeError(error);
+      this.lastError = msg;
       this.logger.error(`Telegram send failed: ${msg}`);
       return false;
     }
@@ -243,6 +259,73 @@ export class TelegramService {
       if (!sent) success = false;
     }
     return success;
+  }
+
+  async sendOiIncreasingSignals(
+    chatId: string,
+    timeframe: string,
+    exchange: string,
+    result: {
+      totalScanned: number;
+      matches: Array<{ symbol: string; price: number; oiChangePct: number }>;
+    },
+  ): Promise<{ sent: boolean; error?: string }> {
+    const { matches, totalScanned } = result;
+
+    if (matches.length === 0) {
+      const sent = await this.sendMessage(
+        chatId,
+        `<b>📈 OI Increasing Scan</b>\n` +
+          `<b>Window:</b> ${timeframe}\n` +
+          `<b>Exchange:</b> ${exchange.toUpperCase()}\n` +
+          `<b>Scanned:</b> ${totalScanned} symbols\n` +
+          `<b>Signals:</b> No coins with rising OI found.\n` +
+          `<i>${new Date().toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' })}</i>`,
+      );
+      return sent ? { sent } : { sent, error: this.lastError ?? undefined };
+    }
+
+    const header =
+      `<b>📈 OI Increasing Scan</b>\n` +
+      `<b>Window:</b> ${timeframe}\n` +
+      `<b>Exchange:</b> ${exchange.toUpperCase()}\n` +
+      `<b>Scanned:</b> ${totalScanned} symbols\n` +
+      `<b>Signals found:</b> ${matches.length}\n\n`;
+
+    const lines = matches.map(
+      (s) =>
+        `• <b>${s.symbol}</b> — <i>$${s.price.toLocaleString()}</i> ` +
+        `(OI ${s.oiChangePct >= 0 ? '+' : ''}${s.oiChangePct.toFixed(2)}%)`,
+    );
+
+    const footer = `\n\n<i>${new Date().toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' })}</i>`;
+
+    const MAX_MESSAGE_LENGTH = 3800;
+    let current = header;
+    const messages: string[] = [];
+
+    for (const line of lines) {
+      if (
+        current.length + line.length + 1 + footer.length >
+        MAX_MESSAGE_LENGTH
+      ) {
+        messages.push(current + footer);
+        current = header;
+      }
+      current += line + '\n';
+    }
+    messages.push(current + footer);
+
+    let success = true;
+    let error: string | undefined;
+    for (const message of messages) {
+      const sent = await this.sendMessage(chatId, message);
+      if (!sent) {
+        success = false;
+        error = error ?? this.lastError ?? undefined;
+      }
+    }
+    return success ? { sent: true } : { sent: false, error };
   }
 
   async sendScanError(

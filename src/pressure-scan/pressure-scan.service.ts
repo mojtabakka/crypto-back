@@ -1,62 +1,79 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ExchangeService } from '../exchange/exchange.service';
 import { FuturesSymbolsService } from '../futures-symbols/futures-symbols.service';
-import { MarketScannerService } from '../market-scanner/market-scanner.service';
-
-export interface PressureSignal {
-  symbol: string;
-  signal:
-    | 'BUYING_PRESSURE'
-    | 'SELLING_PRESSURE'
-    | 'SHORT_SQUEEZE'
-    | 'LONG_OVERLOADED';
-  direction: 'LONG' | 'SHORT' | 'NEUTRAL';
-  reason: string;
-  price: number;
-  priceChange1h: number;
-  priceChange24h: number;
-  oiChange1h: number;
-  oiChange24h: number;
-  volume1h: number;
-  volume24h: number;
-  fundingRate: number | null;
-  score: number;
-}
-
-export interface PressureScanResult {
-  signals: PressureSignal[];
-  scanned: number;
-  duration: number;
-  timestamp: string;
-}
+import {
+  PressureScanGateway,
+  type ScanProgress,
+} from './pressure-scan.gateway';
+import type {
+  PressureScanParams,
+  PressureScanResult,
+  PressureSignal,
+} from './types/pressure-scan.types';
 
 @Injectable()
 export class PressureScanService {
   private readonly logger = new Logger(PressureScanService.name);
+  private readonly cancelledScans = new Set<string>();
 
   constructor(
     private readonly exchangeService: ExchangeService,
     private readonly futuresSymbolsService: FuturesSymbolsService,
-    private readonly marketScannerService: MarketScannerService,
+    private readonly gateway: PressureScanGateway,
   ) {}
 
-  async scanForPressure(limit = 100): Promise<PressureScanResult> {
+  cancel(scanId: string): { cancelled: boolean; scanId: string } {
+    this.cancelledScans.add(scanId);
+    setTimeout(() => this.cancelledScans.delete(scanId), 60000);
+    return { cancelled: true, scanId };
+  }
+
+  private emit(scanId: string, progress: Omit<ScanProgress, 'scanId'>): void {
+    this.gateway.broadcastProgress(scanId, { ...progress, scanId });
+  }
+
+  async scan(params: PressureScanParams = {}): Promise<PressureScanResult> {
     const startTime = Date.now();
+    const scanId = params.scanId ?? `scan_${Date.now()}`;
+    const limit = params.limit && params.limit > 0 ? params.limit : 0;
+
     this.logger.log('Starting pressure scan...');
 
     const symbolsData = await this.futuresSymbolsService.getStoredSymbols();
-    const symbols = symbolsData.symbols
+    let symbols = symbolsData.symbols
       .filter((s) => s.status === 'TRADING' && s.quoteAsset === 'USDT')
-      .map((s) => s.symbol)
-      .slice(0, limit);
+      .map((s) => s.symbol);
+    if (limit > 0) symbols = symbols.slice(0, limit);
+
+    this.emit(scanId, {
+      type: 'progress',
+      processed: 0,
+      total: symbols.length,
+      matches: 0,
+      filtered: 0,
+      rate: 0,
+      elapsed: 0,
+      eta: 0,
+      message: `Pressure scan started (${symbols.length} symbols)`,
+    });
 
     const signals: PressureSignal[] = [];
+    let processed = 0;
+    let filtered = 0;
+    let cancelled = false;
+
     const endTime = Date.now();
     const start1h = endTime - 60 * 60 * 1000;
     const start24h = endTime - 24 * 60 * 60 * 1000;
 
     const batchSize = 5;
     for (let i = 0; i < symbols.length; i += batchSize) {
+      if (this.cancelledScans.has(scanId)) {
+        cancelled = true;
+        this.logger.log(`Pressure scan ${scanId} cancelled`);
+        break;
+      }
+
       const batch = symbols.slice(i, i + batchSize);
       const batchResults = await Promise.all(
         batch.map((symbol) =>
@@ -65,23 +82,88 @@ export class PressureScanService {
           ),
         ),
       );
-      for (const result of batchResults) {
-        if (result) signals.push(result);
+
+      for (let j = 0; j < batch.length; j++) {
+        const symbol = batch[j];
+        const result = batchResults[j];
+        processed++;
+
+        const elapsed = (Date.now() - startTime) / 1000;
+        const rate = processed / (elapsed || 1);
+        const eta = rate > 0 ? (symbols.length - processed) / rate : 0;
+
+        if (result) {
+          signals.push(result);
+          this.emit(scanId, {
+            type: 'debug',
+            processed,
+            total: symbols.length,
+            matches: signals.length,
+            filtered,
+            rate,
+            elapsed,
+            eta,
+            message: `[${symbol}] ✅ ${result.signal}`,
+            details: { symbol, reason: 'match_found', signal: result },
+          });
+        } else {
+          filtered++;
+          this.emit(scanId, {
+            type: 'debug',
+            processed,
+            total: symbols.length,
+            matches: signals.length,
+            filtered,
+            rate,
+            elapsed,
+            eta,
+            message: `[${symbol}] ✗ filtered`,
+            details: { symbol, reason: 'filtered_out' },
+          });
+        }
+
+        if (processed % 25 === 0 || processed === symbols.length) {
+          this.emit(scanId, {
+            type: 'progress',
+            processed,
+            total: symbols.length,
+            matches: signals.length,
+            filtered,
+            rate,
+            elapsed,
+            eta,
+            message: `Progress: ${processed}/${symbols.length} | Matches: ${signals.length}`,
+          });
+        }
       }
     }
 
     signals.sort((a, b) => b.score - a.score);
 
-    const duration = Date.now() - startTime;
+    const elapsed = (Date.now() - startTime) / 1000;
+    this.emit(scanId, {
+      type: 'complete',
+      processed,
+      total: symbols.length,
+      matches: signals.length,
+      filtered,
+      rate: processed / (elapsed || 1),
+      elapsed,
+      eta: 0,
+      message: cancelled
+        ? `Scan cancelled — ${processed}/${symbols.length} checked, ${signals.length} matches`
+        : `Scan complete — ${processed}/${symbols.length} checked, ${signals.length} matches`,
+    });
+
     this.logger.log(
-      `Pressure scan complete: ${signals.length} signals in ${duration}ms`,
+      `Pressure scan complete: ${signals.length} signals in ${elapsed}s`,
     );
 
     return {
-      signals,
-      scanned: symbols.length,
-      duration,
       timestamp: new Date().toISOString(),
+      totalScanned: symbols.length,
+      signals,
+      cancelled,
     };
   }
 

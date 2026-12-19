@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Query, Body } from '@nestjs/common';
+import { Controller, Get, Post, Query, Body, Logger } from '@nestjs/common';
 import { TelegramService } from './telegram.service';
 import { IchimokuCombinedSchedulerService } from '../ichimoku-combined-scheduler/ichimoku-combined-scheduler.service';
 import { appConfig } from '../config/env';
@@ -22,6 +22,8 @@ interface TelegramUpdate {
 
 @Controller('telegram')
 export class TelegramController {
+  private readonly logger = new Logger(TelegramController.name);
+
   constructor(
     private readonly telegram: TelegramService,
     private readonly scheduler: IchimokuCombinedSchedulerService,
@@ -72,6 +74,7 @@ export class TelegramController {
   ): Promise<{ ok: boolean }> {
     const chatId = String(message.chat.id);
     const text = message.text!.trim();
+    this.logger.log(`Telegram message from chat ${chatId}: ${text.slice(0, 40)}`);
 
     // Parse /scan command: /scan 4h binance or /scan 1d
     const scanMatch = text.match(/^\/scan\s+(\w+)(?:\s+(\w+))?/i);
@@ -133,6 +136,7 @@ export class TelegramController {
           `• <code>/scan 1d binance</code> - Scan daily timeframe\n` +
           `• <code>/scan 1w binance</code> - Scan weekly timeframe\n` +
           `• Exchanges: binance, bybit, mexc\n\n` +
+          `Your chat ID: <code>${chatId}</code>\n\n` +
           `Or use the buttons below:`,
         this.getStartKeyboard(),
       );

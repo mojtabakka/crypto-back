@@ -109,9 +109,14 @@ export interface TimeframeAnalysis {
   fundingScore: number;
 
   /**
-   * Score generated from Liquidations
+   * Open Interest value (USD) percentage change
    */
-  liquidationScore: number;
+  oiValueChange: number;
+
+  /**
+   * Score generated from open interest value in USD
+   */
+  oiValueScore: number;
 
   /**
    * Final timeframe score
@@ -180,6 +185,16 @@ export interface TimeframeWindow {
    * Open Interest at the end
    */
   endOpenInterest: number;
+
+  /**
+   * Open Interest value in USD at the beginning
+   */
+  startOpenInterestValue: number;
+
+  /**
+   * Open Interest value in USD at the end
+   */
+  endOpenInterestValue: number;
 
   /**
    * Total volume inside window

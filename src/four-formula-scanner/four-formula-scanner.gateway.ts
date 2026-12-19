@@ -24,6 +24,7 @@ export interface ScanProgress {
   details?: {
     symbol?: string;
     reason?: string;
+    signal?: unknown;
   };
 }
 

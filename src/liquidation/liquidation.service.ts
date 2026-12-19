@@ -18,6 +18,8 @@ interface BinanceLiquidationEvent {
     S: string;
     q: string;
     p: string;
+    ap?: string;
+    z?: string;
   };
 }
 
@@ -53,7 +55,11 @@ export class LiquidationService implements OnModuleInit, OnModuleDestroy {
   }
 
   private connect() {
-    this.socket = new WebSocket('wss://fstream.binance.com/ws/!forceOrder@arr');
+    // Binance moved market streams to the /market route. The legacy /ws path
+    // still connects but sends no data.
+    this.socket = new WebSocket(
+      'wss://fstream.binance.com/market/ws/!forceOrder@arr',
+    );
 
     this.socket.on('open', () => {
       this.logger.log('Binance Liquidation WebSocket connected');
@@ -83,37 +89,57 @@ export class LiquidationService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async handleMessage(message: string) {
-    const data = JSON.parse(message) as BinanceLiquidationEvent;
-
-    const order = data.o;
-
-    if (!order) {
+    let parsed: BinanceLiquidationEvent | BinanceLiquidationEvent[];
+    try {
+      parsed = JSON.parse(message) as
+        | BinanceLiquidationEvent
+        | BinanceLiquidationEvent[];
+    } catch {
       return;
     }
 
-    const quantity = Number(order.q);
+    const events = Array.isArray(parsed) ? parsed : [parsed];
 
-    const price = Number(order.p);
+    for (const data of events) {
+      const order = data?.o;
 
-    const liquidation: LiquidationDto = {
-      time: data.E,
+      if (!order || !order.s || typeof order.s !== 'string') {
+        continue;
+      }
 
-      symbol: order.s,
+      const quantity = Number(order.z || order.q);
 
-      side: order.S === 'SELL' ? 'LONG' : 'SHORT',
+      const price = Number(order.ap || order.p);
 
-      quantity,
+      if (
+        !Number.isFinite(quantity) ||
+        !Number.isFinite(price) ||
+        quantity <= 0 ||
+        price <= 0
+      ) {
+        continue;
+      }
 
-      price,
+      const liquidation: LiquidationDto = {
+        time: Number(data.E) || Date.now(),
 
-      value: quantity * price,
-    };
+        symbol: order.s.toUpperCase(),
 
-    this.liquidations.push(liquidation);
+        side: order.S === 'SELL' ? 'LONG' : 'SHORT',
 
-    await this.persist(liquidation);
+        quantity,
 
-    this.cleanup();
+        price,
+
+        value: quantity * price,
+      };
+
+      this.liquidations.push(liquidation);
+
+      await this.persist(liquidation);
+
+      this.cleanup();
+    }
   }
 
   // ==========================================
@@ -162,6 +188,10 @@ export class LiquidationService implements OnModuleInit, OnModuleDestroy {
   // ==========================================
   // Get Liquidations (In-Memory + Redis)
   // ==========================================
+
+  async getAllRecent(sinceMs: number): Promise<LiquidationDto[]> {
+    return this.liquidations.filter((item) => item.time >= sinceMs);
+  }
 
   async getLiquidations(
     symbol: string,

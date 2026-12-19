@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, Like } from 'typeorm';
 import axios from 'axios';
 import { FuturesSymbolEntity } from './entities/futures-symbol.entity';
 import { FuturesSymbolsResponse } from './types/futures-symbol.type';
@@ -48,6 +48,21 @@ export class FuturesSymbolsService {
       total: symbols.length,
       fetchedAt: new Date().toISOString(),
     };
+  }
+
+  async searchSymbols(q: string, limit = 30): Promise<string[]> {
+    const take = Math.min(Math.max(Number(limit) || 30, 1), 100);
+    if (!q) {
+      const rows = await this.symbolRepository.find({ take, order: { symbol: 'ASC' } });
+      return rows.map((r) => r.symbol);
+    }
+    const like = `%${q.trim().toUpperCase()}%`;
+    const rows = await this.symbolRepository.find({
+      where: [{ symbol: Like(like) }, { baseAsset: Like(like) }],
+      take,
+      order: { symbol: 'ASC' },
+    });
+    return rows.map((r) => r.symbol);
   }
 
   async getStoredSymbols(): Promise<FuturesSymbolsResponse> {

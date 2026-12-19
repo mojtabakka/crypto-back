@@ -40,6 +40,8 @@ export class MultiTimeframeAnalyzer {
 
     let finalScore = 0;
 
+    let usedWeight = 0;
+
     for (const analysis of analyses) {
       const weight = this.weights[analysis.timeframe];
 
@@ -48,6 +50,18 @@ export class MultiTimeframeAnalyzer {
       }
 
       finalScore += analysis.score * weight;
+
+      usedWeight += weight;
+    }
+
+    /*
+     * A missing timeframe would lower the maximum reachable score.
+     * Normalize by the weights that were actually used, so the
+     * signal thresholds keep their meaning.
+     */
+
+    if (usedWeight > 0) {
+      finalScore = finalScore / usedWeight;
     }
 
     // ==========================================

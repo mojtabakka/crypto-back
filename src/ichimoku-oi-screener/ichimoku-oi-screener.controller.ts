@@ -18,6 +18,10 @@ export class IchimokuOiScreenerController {
     @Query('exchange') exchange?: string,
     @Query('direction') direction?: ScanDirection,
     @Query('scanId') scanId?: string,
+    @Query('minVolumeRatio') minVolumeRatio?: string,
+    @Query('minCandles') minCandles?: string,
+    @Query('minScore') minScore?: string,
+    @Query('volumeByMarketCap') volumeByMarketCap?: string,
   ): Promise<{ matches: any[]; totalScanned: number }> {
     const result = await this.screener.scan({
       symbols,
@@ -26,6 +30,10 @@ export class IchimokuOiScreenerController {
       exchange,
       direction,
       scanId,
+      minVolumeRatio: minVolumeRatio ? Number(minVolumeRatio) : undefined,
+      minCandles: minCandles ? Number(minCandles) : undefined,
+      minScore: minScore ? Number(minScore) : undefined,
+      volumeByMarketCap: volumeByMarketCap === 'true',
     });
     return { matches: result.matches, totalScanned: result.totalScanned };
   }
@@ -33,6 +41,12 @@ export class IchimokuOiScreenerController {
   @Post('cancel')
   cancel(@Query('scanId') scanId: string) {
     return this.screener.cancel(scanId);
+  }
+
+  @Get('history')
+  async history() {
+    const raw = await this.screener.getHistory();
+    return raw;
   }
 
   @Sse('scan/stream')
@@ -43,6 +57,10 @@ export class IchimokuOiScreenerController {
     @Query('exchange') exchange?: string,
     @Query('direction') direction?: ScanDirection,
     @Query('scanId') scanId?: string,
+    @Query('minVolumeRatio') minVolumeRatio?: string,
+    @Query('minCandles') minCandles?: string,
+    @Query('minScore') minScore?: string,
+    @Query('volumeByMarketCap') volumeByMarketCap?: string,
   ): Observable<StreamMessage> {
     return this.screener.scanStream({
       symbols,
@@ -51,6 +69,10 @@ export class IchimokuOiScreenerController {
       exchange,
       direction,
       scanId,
+      minVolumeRatio: minVolumeRatio ? Number(minVolumeRatio) : undefined,
+      minCandles: minCandles ? Number(minCandles) : undefined,
+      minScore: minScore ? Number(minScore) : undefined,
+      volumeByMarketCap: volumeByMarketCap === 'true',
     });
   }
 }

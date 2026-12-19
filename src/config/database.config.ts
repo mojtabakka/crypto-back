@@ -6,6 +6,12 @@ import { FuturesSymbolEntity } from '../futures-symbols/entities/futures-symbol.
 import { WatchlistEntity } from '../watchlist/entities/watchlist.entity';
 import { KlineEntity } from '../kline/entities/kline.entity';
 import { VolumeProfileEntity } from '../volume-profile/entities/volume-profile.entity';
+import { OpenInterestSnapshotEntity } from '../open-interest-history/entities/open-interest-snapshot.entity';
+import { PumpAlertEntity } from '../pump-detector/entities/pump-alert.entity';
+import { DumpAlertEntity } from '../dump-detector/entities/dump-alert.entity';
+import { PreMoveSignalEntity } from '../pre-move-detector/entities/pre-move-signal.entity';
+import { SafeSellSignalEntity } from '../safe-sell/entities/safe-sell-signal.entity';
+import { ChartLayoutEntity } from '../chart-layout/entities/chart-layout.entity';
 
 export const databaseConfig: TypeOrmModuleOptions = {
   type: 'mysql',
@@ -20,6 +26,12 @@ export const databaseConfig: TypeOrmModuleOptions = {
     KlineEntity,
     VolumeProfileEntity,
     NewListingEntity,
+    OpenInterestSnapshotEntity,
+    PumpAlertEntity,
+    DumpAlertEntity,
+    PreMoveSignalEntity,
+    SafeSellSignalEntity,
+    ChartLayoutEntity,
   ],
   synchronize: true,
 };

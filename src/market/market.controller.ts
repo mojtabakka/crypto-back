@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import { Controller, Get, Param, Post, Query } from '@nestjs/common';
 
 import { MarketService } from './market.service';
 
@@ -28,14 +28,35 @@ export class MarketController {
     @Param() params: MarketSymbolDto,
 
     @Query() query: MarketQueryDto,
+
+    @Query('exchange') exchange?: string,
   ): Promise<{ time: number; volume: number }[]> {
     return this.marketService.getMarketData(
       params.symbol,
 
       query.interval,
 
-      query.range,
+      query.range ?? '30d',
+
+      exchange,
+
+      query.startTime ? Number(query.startTime) : undefined,
+
+      query.endTime ? Number(query.endTime) : undefined,
     );
+  }
+
+  // =====================================================
+  // Backfill full candle history (from listing) into DB
+  // =====================================================
+
+  @Post(':symbol/backfill')
+  backfill(
+    @Param('symbol') symbol: string,
+    @Query('interval') interval = '1d',
+    @Query('exchange') exchange?: string,
+  ) {
+    return this.marketService.backfillHistory(symbol, interval, exchange);
   }
 
   // =====================================================
@@ -89,6 +110,25 @@ export class MarketController {
       symbol,
 
       range,
+    );
+  }
+
+  // =====================================================
+  // Liquidation Heatmap
+  // =====================================================
+
+  @Get(':symbol/liquidation-heatmap')
+  async getLiquidationHeatmap(
+    @Param('symbol') symbol: string,
+    @Query('exchange') exchange: ExchangeName = 'binance',
+    @Query('range') range: MarketRange = '24h',
+    @Query('interval') interval = '1h',
+  ) {
+    return this.marketService.getLiquidationHeatmap(
+      symbol,
+      exchange,
+      range,
+      interval,
     );
   }
 

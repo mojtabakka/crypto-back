@@ -6,7 +6,10 @@ import { MexcModule } from 'src/mexc/mexc.module';
 import { ToobitModule } from 'src/toobit/toobit.module';
 import { OurbitModule } from 'src/ourbit/ourbit.module';
 import { LbankModule } from 'src/lbank/lbank.module';
+import { HyperliquidModule } from 'src/hyperliquid/hyperliquid.module';
+import { CoinbaseModule } from 'src/coinbase/coinbase.module';
 import { FuturesSymbolsModule } from 'src/futures-symbols/futures-symbols.module';
+import { RedisModule } from 'src/redis/redis.module';
 
 import { MultiExchangeKlineService } from './multi-exchange-kline.service';
 
@@ -19,7 +22,10 @@ import { MultiExchangeKlineService } from './multi-exchange-kline.service';
     ToobitModule,
     OurbitModule,
     LbankModule,
+    HyperliquidModule,
+    CoinbaseModule,
     FuturesSymbolsModule,
+    RedisModule,
   ],
   providers: [MultiExchangeKlineService],
   exports: [MultiExchangeKlineService],

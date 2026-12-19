@@ -169,6 +169,10 @@ export class TimeframeWindowBuilder {
 
       endOpenInterest: last.openInterest,
 
+      startOpenInterestValue: first.openInterestValue,
+
+      endOpenInterestValue: last.openInterestValue,
+
       totalVolume,
 
       averageVolume,

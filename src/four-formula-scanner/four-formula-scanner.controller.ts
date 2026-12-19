@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Post, Query } from '@nestjs/common';
 import { FourFormulaScannerService } from './four-formula-scanner.service';
 import type {
   FourFormulaScanParams,
@@ -16,6 +16,7 @@ export class FourFormulaScannerController {
     @Query('exchange') exchange?: string,
     @Query('direction') direction?: 'LONG' | 'SHORT' | 'ALL',
     @Query('minScore') minScore?: string,
+    @Query('scanId') scanId?: string,
   ): Promise<FourFormulaScanResult> {
     return this.scanner.scan({
       symbols,
@@ -23,6 +24,12 @@ export class FourFormulaScannerController {
       exchange,
       direction,
       minScore: minScore ? Number(minScore) : undefined,
+      scanId,
     });
+  }
+
+  @Post('cancel')
+  cancel(@Query('scanId') scanId: string) {
+    return this.scanner.cancel(scanId);
   }
 }

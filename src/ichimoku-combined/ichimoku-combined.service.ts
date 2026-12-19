@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { withRetry } from 'src/common/utils/retry';
 import { MultiExchangeKlineService } from 'src/exchange/multi-exchange-kline.service';
 import { FuturesSymbolsService } from 'src/futures-symbols/futures-symbols.service';
 import { VolumeMarketCapService } from 'src/volume-marketcap/volume-marketcap.service';
@@ -104,7 +105,7 @@ export class IchimokuCombinedService {
     const marketData =
       await this.volumeMarketCapService.getCoinMarketMap(exchange);
 
-    const concurrency = 5;
+    const concurrency = 10;
     const matches: IchimokuCombinedSignal[] = [];
     const startTime = Date.now();
     let processed = 0;
@@ -259,14 +260,34 @@ export class IchimokuCombinedService {
     limit: number,
     exchange: SupportedExchange,
   ) {
-    return this.klineService.getFuturesKlines(
-      symbol,
-      interval,
-      startTime,
-      endTime,
-      limit,
-      exchange,
-    );
+    const tryExchange = async (ex: SupportedExchange) =>
+      withRetry(
+        () =>
+          this.klineService.getFuturesKlines(
+            symbol,
+            interval,
+            startTime,
+            endTime,
+            limit,
+            ex,
+          ),
+        { retries: 2, baseDelayMs: 400, label: `klines ${symbol} ${ex}` },
+      );
+    try {
+      return await tryExchange(exchange);
+    } catch (err) {
+      if (exchange === 'binance') {
+        this.logger.warn(
+          `Binance klines failed for ${symbol}, falling back to bybit`,
+        );
+        try {
+          return await tryExchange('bybit');
+        } catch {
+          throw err;
+        }
+      }
+      throw err;
+    }
   }
 
   private computeCombined(
@@ -401,6 +422,123 @@ export class IchimokuCombinedService {
       if (arr[i] < min) min = arr[i];
     }
     return min;
+  }
+
+  async backtest(params: {
+    symbol: string;
+    interval?: string;
+    exchange?: string;
+    forwardBars?: number;
+  }): Promise<{
+    symbol: string;
+    interval: string;
+    exchange: string;
+    forwardBars: number;
+    totalSignals: number;
+    wins: number;
+    losses: number;
+    timeouts: number;
+    winRate: number;
+    avgReturn: number;
+  }> {
+    const symbol = params.symbol.toUpperCase();
+    const interval = params.interval ?? '1d';
+    const exchange = (params.exchange as SupportedExchange) ?? 'binance';
+    const forwardBars = params.forwardBars ?? 10;
+
+    const now = Date.now();
+    const lookbackDays = INTERVAL_LOOKBACK_DAYS[interval] ?? 200;
+    const startTime = now - lookbackDays * 24 * 60 * 60 * 1000;
+
+    const klines = await this.fetchFuturesKlines(
+      symbol,
+      interval,
+      startTime,
+      now,
+      1000,
+      exchange,
+    );
+
+    const empty = {
+      symbol,
+      interval,
+      exchange,
+      forwardBars,
+      totalSignals: 0,
+      wins: 0,
+      losses: 0,
+      timeouts: 0,
+      winRate: 0,
+      avgReturn: 0,
+    };
+
+    if (!klines || klines.length < MIN_CANDLES + forwardBars) {
+      return empty;
+    }
+
+    const candles = klines.map((k) => ({
+      openTime: k[0],
+      open: parseFloat(k[1]),
+      high: parseFloat(k[2]),
+      low: parseFloat(k[3]),
+      close: parseFloat(k[4]),
+    }));
+
+    const n = candles.length;
+    let wins = 0;
+    let losses = 0;
+    let timeouts = 0;
+    let totalReturn = 0;
+    let totalSignals = 0;
+
+    for (let i = MIN_CANDLES; i < n - forwardBars; i++) {
+      const slice = candles.slice(0, i + 1);
+      const sig = this.computeCombined(symbol, slice, new Map());
+      if (!sig) continue;
+
+      const entry = candles[i].close;
+      const target = entry * 1.05;
+      const stopLevel = Math.min(sig.cloudBottom, entry * 0.97);
+
+      totalSignals++;
+      let outcome: 'win' | 'loss' | 'timeout' = 'timeout';
+      let ret = 0;
+      for (let j = 1; j <= forwardBars; j++) {
+        const c = candles[i + j];
+        if (c.high >= target) {
+          outcome = 'win';
+          ret = ((target - entry) / entry) * 100;
+          break;
+        }
+        if (c.low <= stopLevel) {
+          outcome = 'loss';
+          ret = ((stopLevel - entry) / entry) * 100;
+          break;
+        }
+      }
+      if (outcome === 'timeout') {
+        const lastClose = candles[i + forwardBars].close;
+        ret = ((lastClose - entry) / entry) * 100;
+      }
+
+      if (outcome === 'win') wins++;
+      else if (outcome === 'loss') losses++;
+      else timeouts++;
+      totalReturn += ret;
+    }
+
+    return {
+      symbol,
+      interval,
+      exchange,
+      forwardBars,
+      totalSignals,
+      wins,
+      losses,
+      timeouts,
+      winRate: totalSignals ? (wins / totalSignals) * 100 : 0,
+      avgReturn: totalSignals ? totalReturn / totalSignals : 0,
+    };
   }
 
   async getStoredUsdtSymbols(exchange?: string): Promise<string[]> {

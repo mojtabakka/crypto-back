@@ -69,6 +69,10 @@ export class NotificationGateway
     });
   }
 
+  sendSafeSellSignal(data: Record<string, unknown>) {
+    this.server.emit('safeSellSignal', data);
+  }
+
   sendIchimokuOiScanProgress(data: {
     symbol: string;
     status: 'scanning' | 'passed' | 'filtered_out' | 'error';

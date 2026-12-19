@@ -5,9 +5,12 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
 import { AppModule } from './app.module';
 import { appConfig } from './config/env';
+import { BufferLogger } from './logs/buffer.logger';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  // Log lines are kept in memory too, so the frontend logs page can read them.
+  const logger = new BufferLogger();
+  const app = await NestFactory.create(AppModule, { logger });
 
   const port = appConfig.port;
 
@@ -31,7 +34,10 @@ async function bootstrap() {
   SwaggerModule.setup('api', app, document);
 
   await app.listen(port, '0.0.0.0');
-  console.log(`Application is running on: http://localhost:${port}/api`);
+  logger.log(
+    `Application is running on: http://localhost:${port} (docs: /api)`,
+    'Bootstrap',
+  );
 }
 
 bootstrap();

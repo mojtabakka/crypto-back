@@ -42,6 +42,8 @@ export class TimeframeAnalyzer {
 
     fundingRate: number,
 
+    oiValueChange: number,
+
     liquidation: LiquidationData,
   ): TimeframeAnalysis {
     // ========================================
@@ -69,10 +71,19 @@ export class TimeframeAnalyzer {
     const fundingScore = this.calculateFundingScore(fundingRate);
 
     // ========================================
-    // Liquidation Score
+    // Open Interest Value Score
     // ========================================
 
-    const liquidationScore = this.calculateLiquidationScore(liquidation);
+    /*
+     * Liquidation data is often empty, so the fourth
+     * factor now uses open interest in USD. That data
+     * is always available.
+     */
+
+    const oiValueScore = this.calculateOiValueScore(
+      oiValueChange,
+      positioning,
+    );
 
     // ========================================
     // Raw Score
@@ -82,7 +93,7 @@ export class TimeframeAnalyzer {
       priceOiScore,
       volumeScore,
       fundingScore,
-      liquidationScore,
+      oiValueScore,
     );
 
     // ========================================
@@ -124,7 +135,9 @@ export class TimeframeAnalyzer {
 
       fundingScore,
 
-      liquidationScore,
+      oiValueChange,
+
+      oiValueScore,
 
       score,
 
@@ -290,20 +303,27 @@ export class TimeframeAnalyzer {
     // Volume Strength
     // ========================================
 
+    /*
+     * Volume is also used as a hard filter and as a
+     * condition in the signal rules, so its score stays
+     * small (max 10). This keeps it from dominating
+     * price and open interest.
+     */
+
     if (volumeRatio >= 3) {
-      score = 20;
-    } else if (volumeRatio >= 2) {
-      score = 15;
-    } else if (volumeRatio >= 1.5) {
       score = 10;
-    } else if (volumeRatio >= 1.2) {
+    } else if (volumeRatio >= 2) {
+      score = 8;
+    } else if (volumeRatio >= 1.5) {
       score = 5;
+    } else if (volumeRatio >= 1.2) {
+      score = 3;
     } else if (volumeRatio >= 0.8) {
       score = 0;
     } else if (volumeRatio >= 0.5) {
-      score = -5;
+      score = -3;
     } else {
-      score = -10;
+      score = -5;
     }
 
     // ========================================
@@ -398,54 +418,47 @@ export class TimeframeAnalyzer {
   // Liquidation Score
   // ==========================================
 
-  private calculateLiquidationScore(data: LiquidationData): number {
-    const total = data.longLiquidation + data.shortLiquidation;
-
+  private calculateOiValueScore(
+    oiValueChange: number,
+    positioning: Positioning,
+  ): number {
     /*
-     * No liquidation data
-     */
-
-    if (total <= 0) {
-      return 0;
-    }
-
-    const longRatio = data.longLiquidation / total;
-
-    const shortRatio = data.shortLiquidation / total;
-
-    // ----------------------------------------
-    // Long Liquidation
-    // ----------------------------------------
-
-    /*
-     * Heavy long liquidation
+     * Open interest value change in percent.
      *
-     * Longs are getting liquidated
-     * ↓
-     * Bearish pressure
+     * Bigger change in USD value means real money
+     * entered or left the market, not only a price move.
      */
 
-    if (longRatio >= 0.8) {
-      return -15;
+    const magnitude = Math.abs(oiValueChange);
+
+    let score = 0;
+
+    if (magnitude >= 5) {
+      score = 15;
+    } else if (magnitude >= 2) {
+      score = 10;
+    } else if (magnitude >= 1) {
+      score = 5;
+    } else if (magnitude >= 0.3) {
+      score = 2;
     }
 
-    // ----------------------------------------
-    // Short Liquidation
-    // ----------------------------------------
+    // ========================================
+    // Apply Direction
+    // ========================================
 
-    /*
-     * Heavy short liquidation
-     *
-     * Shorts are getting liquidated
-     * ↓
-     * Bullish pressure
-     */
+    switch (positioning) {
+      case 'LONG_BUILDUP':
+      case 'SHORT_COVERING':
+        return score;
 
-    if (shortRatio >= 0.8) {
-      return 15;
+      case 'SHORT_BUILDUP':
+      case 'LONG_UNWINDING':
+        return -score;
+
+      default:
+        return 0;
     }
-
-    return 0;
   }
 
   // ==========================================
@@ -456,9 +469,9 @@ export class TimeframeAnalyzer {
     priceOiScore: number,
     volumeScore: number,
     fundingScore: number,
-    liquidationScore: number,
+    oiValueScore: number,
   ): number {
-    return priceOiScore + volumeScore + fundingScore + liquidationScore;
+    return priceOiScore + volumeScore + fundingScore + oiValueScore;
   }
 
   // ==========================================

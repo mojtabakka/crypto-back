@@ -1,4 +1,4 @@
-import { IsIn, IsString, Matches } from 'class-validator';
+import { IsIn, IsOptional, IsString, Matches } from 'class-validator';
 
 export class MarketQueryDto {
   @IsString()
@@ -15,12 +15,26 @@ export class MarketQueryDto {
     '8h',
     '12h',
     '1d',
+    '3d',
+    '1w',
+    '1M',
   ])
   interval: string = '15m';
 
+  @IsOptional()
   @IsString()
-  @Matches(/^\d+(h|d)$/, {
-    message: 'range must be like 24h, 48h, 7d or 30d',
+  @Matches(/^(\d+(h|d|w|M|y)|all)$/, {
+    message: 'range must be like 24h, 30d, 90d, 1y, 10y or all',
   })
-  range: string = '24h';
+  range?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d+$/, { message: 'startTime must be a unix timestamp in ms' })
+  startTime?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d+$/, { message: 'endTime must be a unix timestamp in ms' })
+  endTime?: string;
 }

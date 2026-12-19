@@ -6,6 +6,7 @@ import { MultiExchangeKlineModule } from 'src/exchange/multi-exchange-kline.modu
 import { FuturesSymbolsModule } from 'src/futures-symbols/futures-symbols.module';
 import { VolumeMarketCapModule } from 'src/volume-marketcap/volume-marketcap.module';
 import { NotificationModule } from 'src/notification/notification.module';
+import { RedisModule } from 'src/redis/redis.module';
 import { IchimokuOiScreenerService } from './ichimoku-oi-screener.service';
 import { IchimokuOiScreenerController } from './ichimoku-oi-screener.controller';
 import { IchimokuOiScreenerGateway } from './ichimoku-oi-screener.gateway';
@@ -19,6 +20,7 @@ import { IchimokuOiScreenerGateway } from './ichimoku-oi-screener.gateway';
     FuturesSymbolsModule,
     VolumeMarketCapModule,
     NotificationModule,
+    RedisModule,
   ],
   providers: [IchimokuOiScreenerService, IchimokuOiScreenerGateway],
   controllers: [IchimokuOiScreenerController],

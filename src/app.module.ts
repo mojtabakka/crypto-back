@@ -5,6 +5,7 @@ import { databaseConfig } from './config/database.config';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { MarketModule } from './market/market.module';
+import { MarketDataModule } from './market-data/market-data.module';
 import { ExchangeModule } from './exchange/exchange.module';
 import { MultiExchangeKlineModule } from './exchange/multi-exchange-kline.module';
 import { LiquidationModule } from './liquidation/liquidation.module';
@@ -14,8 +15,11 @@ import { RedisModule } from './redis/redis.module';
 import { NewsModule } from './news/news.module';
 import { FuturesSymbolsModule } from './futures-symbols/futures-symbols.module';
 import { WatchlistModule } from './watchlist/watchlist.module';
+import { LogsModule } from './logs/logs.module';
+import { EventsModule } from './events/events.module';
 import { NotificationModule } from './notification/notification.module';
 import { KlineModule } from './kline/kline.module';
+import { ChartLayoutModule } from './chart-layout/chart-layout.module';
 import { VolumeProfileModule } from './volume-profile/volume-profile.module';
 import { VolumeProfileScannerModule } from './volume-profile/volume-profile-scanner.module';
 import { NewListingsModule } from './new-listings/new-listings.module';
@@ -27,6 +31,7 @@ import { PressureScanModule } from './pressure-scan/pressure-scan.module';
 import { VolumeMarketCapModule } from './volume-marketcap/volume-marketcap.module';
 import { IchimokuScannerModule } from './ichimoku-scanner/ichimoku.module';
 import { IchimokuLaggingSpanModule } from './ichimoku-lagging-span/ichimoku-lagging-span.module';
+import { IchimokuChikouBreakoutModule } from './ichimoku-chikou-breakout/ichimoku-chikou-breakout.module';
 import { IchimokuCombinedModule } from './ichimoku-combined/ichimoku-combined.module';
 import { IchimokuCombinedSchedulerModule } from './ichimoku-combined-scheduler/ichimoku-combined-scheduler.module';
 import { IchimokuBaseConversionModule } from './ichimoku-base-conversion/ichimoku-base-conversion.module';
@@ -42,7 +47,15 @@ import { IchimokuTkCrossModule } from './ichimoku-tk-cross/ichimoku-tk-cross.mod
 import { FourFormulaScannerModule } from './four-formula-scanner/four-formula-scanner.module';
 import { SymbolOiLiveMonitorModule } from './symbol-oi-live-monitor/symbol-oi-live-monitor.module';
 import { FundingRateScreenerModule } from './funding-rate-screener/funding-rate-screener.module';
+import { FundingExtremeScannerModule } from './funding-extreme-scanner/funding-extreme-scanner.module';
+import { SqueezeScannerModule } from './squeeze-scanner/squeeze-scanner.module';
+import { OiIncreasingScreenerModule } from './oi-increasing-screener/oi-increasing-screener.module';
 import { IchimokuLaggingScreenerModule } from './ichimoku-lagging-screener/ichimoku-lagging-screener.module';
+import { OpenInterestHistoryModule } from './open-interest-history/open-interest-history.module';
+import { PumpDetectorModule } from './pump-detector/pump-detector.module';
+import { DumpDetectorModule } from './dump-detector/dump-detector.module';
+import { PreMoveDetectorModule } from './pre-move-detector/pre-move-detector.module';
+import { SafeSellModule } from './safe-sell/safe-sell.module';
 
 @Module({
   imports: [
@@ -50,6 +63,7 @@ import { IchimokuLaggingScreenerModule } from './ichimoku-lagging-screener/ichim
     ScheduleModule.forRoot(),
     RedisModule,
     MarketModule,
+    MarketDataModule,
     ExchangeModule,
     MultiExchangeKlineModule,
     LiquidationModule,
@@ -58,8 +72,11 @@ import { IchimokuLaggingScreenerModule } from './ichimoku-lagging-screener/ichim
     NewsModule,
     FuturesSymbolsModule,
     WatchlistModule,
+    LogsModule,
+    EventsModule,
     NotificationModule,
     KlineModule,
+    ChartLayoutModule,
     VolumeProfileModule,
     VolumeProfileScannerModule,
     NewListingsModule,
@@ -71,6 +88,7 @@ import { IchimokuLaggingScreenerModule } from './ichimoku-lagging-screener/ichim
     VolumeMarketCapModule,
     IchimokuScannerModule,
     IchimokuLaggingSpanModule,
+    IchimokuChikouBreakoutModule,
     IchimokuCombinedModule,
     IchimokuCombinedSchedulerModule,
     IchimokuBaseConversionModule,
@@ -79,7 +97,11 @@ import { IchimokuLaggingScreenerModule } from './ichimoku-lagging-screener/ichim
     IchimokuHighConfidenceModule,
     IchimokuOiScreenerModule,
     SymbolOiLiveMonitorModule,
+    OpenInterestHistoryModule,
     FundingRateScreenerModule,
+    FundingExtremeScannerModule,
+    SqueezeScannerModule,
+    OiIncreasingScreenerModule,
     IchimokuLaggingScreenerModule,
     IchimokuCloudBottomTouchModule,
     IchimokuBreakoutModule,
@@ -87,6 +109,10 @@ import { IchimokuLaggingScreenerModule } from './ichimoku-lagging-screener/ichim
     FourFormulaScannerModule,
     IchimokuBullishScanModule,
     IchimokuBullishBreakoutModule,
+    PumpDetectorModule,
+    DumpDetectorModule,
+    PreMoveDetectorModule,
+    SafeSellModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -1,6 +1,7 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { VolumeMarketCapService } from './volume-marketcap.service';
 import type { VolumeMarketCapScanResult } from './types/volume-marketcap.types';
+import type { ExchangeName } from 'src/exchange/exchange.service';
 
 @Controller('volume-marketcap')
 export class VolumeMarketCapController {
@@ -14,6 +15,7 @@ export class VolumeMarketCapController {
     @Query('pages') pages: string | number = 4,
     @Query('refresh') refresh: string | boolean = 'false',
     @Query('includeSqueeze') includeSqueeze: string | boolean = 'true',
+    @Query('exchange') exchange: string = 'binance',
   ): Promise<VolumeMarketCapScanResult> {
     const parsedLimit = Number(limit) || 50;
     const parsedMinRatio = Number(minRatio) || 1;
@@ -22,6 +24,7 @@ export class VolumeMarketCapController {
     const forceRefresh = refresh === 'true' || refresh === true;
     const parsedIncludeSqueeze =
       includeSqueeze !== 'false' && includeSqueeze !== false;
+    const parsedExchange = (exchange || 'binance') as ExchangeName;
 
     return this.service.scan(
       parsedMinRatio,
@@ -30,6 +33,7 @@ export class VolumeMarketCapController {
       parsedPages,
       forceRefresh,
       parsedIncludeSqueeze,
+      parsedExchange,
     );
   }
 }

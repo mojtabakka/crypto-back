@@ -24,6 +24,7 @@ export interface ScanProgress {
   details?: {
     symbol?: string;
     reason?: string;
+    signal?: unknown;
   };
 }
 
@@ -41,7 +42,7 @@ export class PressureScanGateway
 
   private wsNotReadyLogged = false;
   private scanBuffers = new Map<string, ScanProgress[]>();
-  private readonly maxBufferSize = 2000;
+  private readonly maxBufferSize = 3000;
 
   handleConnection(client: Socket) {
     this.logger.log(`Client connected: ${client.id}`);
@@ -58,15 +59,9 @@ export class PressureScanGateway
   ): void {
     const scanId = data?.scanId;
     if (!scanId) return;
-
     void client.join(scanId);
-    this.logger.log(`Client ${client.id} subscribing to scan: ${scanId}`);
-
     const buffer = this.scanBuffers.get(scanId);
     if (buffer && buffer.length > 0) {
-      this.logger.log(
-        `Replaying ${buffer.length} buffered events for scan ${scanId}`,
-      );
       buffer.forEach((event) => {
         client.emit('scan_progress', { ...event, scanId });
       });
@@ -80,9 +75,7 @@ export class PressureScanGateway
   ): void {
     const scanId = data?.scanId;
     if (!scanId) return;
-
     void client.leave(scanId);
-    this.logger.log(`Client ${client.id} unsubscribing from scan: ${scanId}`);
   }
 
   broadcastProgress(scanId: string, progress: ScanProgress): void {
